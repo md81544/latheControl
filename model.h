@@ -215,7 +215,10 @@ public:
     // Speeds the motor up or slows it down by a step: fine steps at low
     // speeds, coarse ones above (axis 1: 1 below 20, then 20; axis 2: 2
     // below 10, then 10), never above the axis's AxisNMaxMotorRpm. Axis 1's
-    // speed is left alone when threading, as the spindle sets it
+    // speed is left alone when threading, as the spindle sets it. They (and
+    // the presets) work during a move too, including one finishing on the
+    // scale: while that creeps, they change the speed it goes back to after
+    // (the creep stays at its own speed, or slower)
     void speedIncrease(int axisNumber);
     void speedDecrease(int axisNumber);
     // Sets the axis's speed to one of its presets (1 to 5), except when
@@ -1349,6 +1352,11 @@ private:
     // (see checkStatus()), so a fast move ending with a creep still leaves
     // it slow
     double speedAfterStop(int axisNumber, double speed) const;
+    // The axis's speed as the speed keys see it, and setting it: the motor's,
+    // except while a move finishing on the scale creeps, when it's the speed
+    // to go back to afterwards (and the creep is slowed, if it's now faster)
+    double userSpeed(int axisNumber) const;
+    void setUserSpeed(int axisNumber, double speed);
     // Before a positioning move of an axis to step: where it should go first,
     // if it's to finish on the scale with an approach (the approach short of
     // step; or step, at the approach speed, if it's closer than that)

@@ -2362,12 +2362,12 @@ void Model::speedIncrease(int axisNumber)
         return;
     }
     const auto& steps = SPEED_STEPS.at(axisNumber - 1);
-    const double speed = motorSpeed(axisNumber);
+    const double speed = userSpeed(axisNumber);
     const double max = m_config.readDouble(fmt::format("Axis{}MaxMotorRpm", axisNumber), 1'000.0);
     if (speed < steps.coarse - SPEED_SLACK) {
-        setMotorSpeed(axisNumber, std::min(speed + steps.fine, max));
+        setUserSpeed(axisNumber, std::min(speed + steps.fine, max));
     } else if (speed < max - SPEED_SLACK) {
-        setMotorSpeed(axisNumber, std::min(speed + steps.coarse, max));
+        setUserSpeed(axisNumber, std::min(speed + steps.coarse, max));
     }
 }
 
@@ -2377,11 +2377,11 @@ void Model::speedDecrease(int axisNumber)
         return;
     }
     const auto& steps = SPEED_STEPS.at(axisNumber - 1);
-    const double speed = motorSpeed(axisNumber);
+    const double speed = userSpeed(axisNumber);
     if (speed > steps.coarse + SPEED_SLACK) {
-        setMotorSpeed(axisNumber, speed - steps.coarse);
+        setUserSpeed(axisNumber, speed - steps.coarse);
     } else if (speed > steps.fine + SPEED_SLACK) {
-        setMotorSpeed(axisNumber, speed - steps.fine);
+        setUserSpeed(axisNumber, speed - steps.fine);
     }
 }
 
@@ -2390,7 +2390,7 @@ void Model::selectSpeedPreset(int axisNumber, int preset)
     if (m_mode == Mode::Threading) {
         return;
     }
-    setMotorSpeed(axisNumber, speedPreset(m_config, axisNumber, preset));
+    setUserSpeed(axisNumber, speedPreset(m_config, axisNumber, preset));
 }
 
 bool Model::axisMoveRefused(int axisNumber)
@@ -3503,6 +3503,27 @@ double Model::speedAfterStop(int axisNumber, double speed) const
         ? m_config.readDouble(
               fmt::format("Axis{}SpeedResetTo", axisNumber), axisNumber == 1 ? 40.0 : 20.0)
         : speed;
+}
+
+double Model::userSpeed(int axisNumber) const
+{
+    if (const auto& f = scaleState(axisNumber).finish; f && f->speedBeforeCreep) {
+        return *f->speedBeforeCreep;
+    }
+    return motorSpeed(axisNumber);
+}
+
+void Model::setUserSpeed(int axisNumber, double speed)
+{
+    auto& f = scaleState(axisNumber).finish;
+    if (!f || !f->speedBeforeCreep) {
+        setMotorSpeed(axisNumber, speed);
+        return;
+    }
+    // Creeping (see finishMove()): the creep keeps to the approach speed (or
+    // this, if slower), and the speed goes back to this afterwards
+    f->speedBeforeCreep = speed;
+    setMotorSpeed(axisNumber, std::min(scaleApproachSpeed(axisNumber), speed));
 }
 
 Model::FinishStart Model::prepareFinish(int axisNumber, long step)

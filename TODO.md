@@ -54,6 +54,8 @@ notes.
 - The 0.35 mm approach: no more "went past its target" warnings, and
   whether the dwell before a real cut's end leaves a mark.
   → [An array of axes](#an-array-of-axes)
+- `=` and `-` (and the presets) change X's speed during a go-to finishing
+  on the scale, e.g. between memory slots. → [Using the mill scales](#using-the-mill-scales)
 - `W` turns A the same way as Up. → [An array of axes](#an-array-of-axes)
 - Memory slots on Y and Z, and going to them by hand; halving (`YH`)
   since the leader-key fix; typing a slot's value in (`YI`, `ZI`).
@@ -2667,6 +2669,15 @@ notes.
       **To try on the mill:** go-tos landing within a count of the target
       at both ends of the table; a pocket (cut to a memory, Y by hand, cut
       back) with it on and off
+    - **Fixed (3 Dec 2026), not yet tried on the mill: the speed keys
+      during a go-to.** "Keys wait meanwhile" covered the whole go-to, not
+      just its corrections, so `=`, `-` and the presets did nothing until X
+      had arrived (then acted late), and a go-to's cut between memory slots
+      couldn't be sped up or slowed down, as it could before. Now they act
+      at once (with a leader too, e.g. `X=`), unless other keys are already
+      waiting (keys still act in order). While it creeps, they change the
+      speed it goes back to, not the creep's. They still wait during a
+      nudge or other motion sequence, which sets its own speed
     - **Found (14 Nov 2026): X's pulley was slipping** on the stepper's
       shaft (perhaps from all that running against the lock). Tightening
       its two grub screws made repeatability far better. The backlash

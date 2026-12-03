@@ -478,6 +478,9 @@ void Controller::processKeyPress()
             m_model->stopAllMotors();
             m_model->cancelManualAxisGoTos();
             m_heldKeys.clear();
+            m_model->setKeyMode(KeyMode::None);
+        } else if (k != key::None && speedKeyDuringFinish(k)) {
+            return;
         } else if (k != key::None) {
             m_heldKeys.push_back(k);
         }
@@ -523,6 +526,71 @@ void Controller::processKeyPress()
         return;
     }
     processKey(k);
+}
+
+namespace {
+
+// The keys which only change a motorised axis's speed (see
+// Controller::speedKeyDuringFinish())
+bool isSpeedKey(int k)
+{
+    switch (k) {
+        case key::EQUALS:
+        case key::MINUS:
+        case key::a1_EQUALS:
+        case key::a1_MINUS:
+        case key::a2_EQUALS:
+        case key::a2_MINUS:
+        case key::a2_1:
+        case key::a2_2:
+        case key::a2_3:
+        case key::a2_4:
+        case key::a2_5:
+            return true;
+        default:
+            // The presets: 1-5 for axis 1, 6-9 and 0 for axis 2
+            return k >= key::ZERO && k <= key::NINE;
+    }
+}
+
+} // namespace
+
+bool Controller::speedKeyDuringFinish(int k)
+{
+    // Only during a move finishing on the scale (e.g. a go-to on the mill's
+    // X, which is one from start to end): a motion sequence (a nudge, or a
+    // backlash take-up) sets its own speed and puts it back afterwards. And
+    // only with nothing waiting already, so keys still act in the order
+    // they were pressed. Until 3 Dec 2026 these waited too, so the speed of
+    // a go-to between memory slots on the mill couldn't be changed during
+    // the cut, as it could before its moves finished on the scale
+    if (m_model->isMotionSequenceRunning() || !m_heldKeys.empty() || m_menu.isOpen()) {
+        return false;
+    }
+    const int t = k & ~key::JOYSTICK;
+    if (m_model->getKeyMode() != KeyMode::None) {
+        // A leader key let through (below): this key is that axis's. If
+        // it's not a speed key it waits, already turned into the axis's
+        if (t == key::ESC) {
+            m_model->setKeyMode(KeyMode::None);
+            return true;
+        }
+        const int axisKey = processLeaderKeyModeKeyPress(t);
+        m_model->setKeyMode(KeyMode::None);
+        if (isSpeedKey(axisKey)) {
+            processKey(axisKey);
+        } else {
+            m_heldKeys.push_back(axisKey);
+        }
+        return true;
+    }
+    if (isSpeedKey(t)) {
+        processKey(t);
+        return true;
+    }
+    // A leader key only sets the key mode, so it can go through, in case a
+    // speed key follows (e.g. x = for axis 2's speed)
+    return checkKeyAllowedForMode(t) != key::None && checkForAxisLeaderKeys(t) == key::None;
 }
 
 void Controller::logKey(int key) const

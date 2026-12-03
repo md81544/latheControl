@@ -3928,6 +3928,66 @@ TEST_CASE("UI: a move closer than the approach creeps all the way")
     REQUIRE(t.model.motorSpeed(1) == Approx(60.0));
 }
 
+TEST_CASE("UI: the speed keys work during a go-to finishing on the scale", "[timing]")
+{
+    // (Until 3 Dec 2026 they waited until it had arrived, as other keys do,
+    // so a go-to's cut on the mill's X couldn't be sped up or slowed down)
+    ScaleTestModel t(
+        { { "Axis1ScaleFinishMoves", "true" },
+          { "Axis1ScaleApproachMm", "0.2" },
+          { "Axis1ScaleApproachSpeed", "20" } });
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    REQUIRE(t.runUntil([&] { return t.model.scaleIsSteady(1); }));
+    const auto tickUntil = [&t](const std::function<bool()>& condition) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!condition() && std::chrono::steady_clock::now() < deadline) {
+            t.controller.tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return condition();
+    };
+    const auto stored = [&t] { return t.model.getMemory(1, t.model.getCurrentMemorySlot()); };
+    REQUIRE(!stored());
+    t.model.setMotorSpeed(1, 60.0);
+    t.model.goToPosition(1, 3.0);
+    REQUIRE(t.model.isFinishingOnScale(1));
+
+    // = and - at once, and after Z's leader
+    press(w, t.controller, Qt::Key_Equal);
+    REQUIRE(t.model.motorSpeed(1) == Approx(80.0));
+    press(w, t.controller, Qt::Key_Minus);
+    REQUIRE(t.model.motorSpeed(1) == Approx(60.0));
+    press(w, t.controller, Qt::Key_Z);
+    press(w, t.controller, Qt::Key_Equal);
+    REQUIRE(t.model.motorSpeed(1) == Approx(80.0));
+    REQUIRE(t.model.getKeyMode() == mgo::KeyMode::None);
+    REQUIRE(t.model.isMotorRunning(1));
+    // While it creeps: the creep stays at its speed, and the speed it goes
+    // back to afterwards is changed
+    REQUIRE(tickUntil(
+        [&] { return t.model.isMotorRunning(1) && t.model.motorSpeed(1) == Approx(20.0); }));
+    press(w, t.controller, Qt::Key_Equal);
+    REQUIRE(t.model.motorSpeed(1) == Approx(20.0));
+    REQUIRE(
+        tickUntil([&] { return !t.model.isFinishingOnScale(1) && !t.model.isMotorRunning(1); }));
+    REQUIRE(*t.model.scalePositionMm(1) == Approx(3.0).margin(0.011));
+    // (100 isn't above Axis1SpeedResetAbove's 100, so stays)
+    REQUIRE(t.model.motorSpeed(1) == Approx(100.0));
+
+    // Other keys still wait: m (store the position) acts once it's arrived.
+    // And a speed key after one waits its turn too, so keys act in order
+    t.model.goToPosition(1, 1.0);
+    REQUIRE(t.model.isFinishingOnScale(1));
+    press(w, t.controller, Qt::Key_M);
+    press(w, t.controller, Qt::Key_Minus);
+    REQUIRE(!stored());
+    REQUIRE(t.model.motorSpeed(1) == Approx(100.0));
+    REQUIRE(tickUntil(
+        [&] { return !t.model.isFinishingOnScale(1) && t.model.motorSpeed(1) == Approx(80.0); }));
+    REQUIRE(*stored() == Approx(1.0).margin(0.011));
+}
+
 TEST_CASE("UI: finishing axis 2's moves on its scale")
 {
     ScaleTestModel t(withAxis2Scale({ { "Axis2ScaleFinishMoves", "true" } }));

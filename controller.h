@@ -48,6 +48,10 @@ private:
     bool m_inTick { false };
     // Keys pressed while a motion sequence was running, to act on afterwards
     std::deque<int> m_heldKeys;
+    // While a move finishes on the scale (and keys otherwise wait), acts on a
+    // speed key at once, including one after a leader key. Returns false if
+    // k is to wait with the rest
+    bool speedKeyDuringFinish(int k);
     // Sounds (see SoundCues): the WAV files to play (none if empty), and the
     // command which plays them (the file is added at the end)
     SoundCues m_soundCues;
