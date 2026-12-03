@@ -8553,6 +8553,25 @@ TEST_CASE("Sound cues: the alarm and the alert")
                                    .multiPassState = State::Finished };
         REQUIRE(tick(cutting, stopped) == Sound::Alarm);
     }
+    SECTION("Finishing on the scale: a tick for each wait or move, and the double tick at the end")
+    {
+        const SoundState creeping { .scaleFinishTicks = 1 };
+        REQUIRE(tick(quiet, creeping) == Sound::ScaleFinishTick);
+        REQUIRE(!tick(creeping, creeping));
+        // (A move started while the keys were acted on, e.g. a go-to which
+        // creeps all the way, counts too)
+        const SoundState correcting { .scaleFinishTicks = 2 };
+        REQUIRE(tick(correcting, correcting) == Sound::ScaleFinishTick);
+        const SoundState ended { .scaleFinishTicks = 2, .scaleFinishesEnded = 1 };
+        REQUIRE(tick(correcting, ended) == Sound::ScaleFinished);
+        REQUIRE(!tick(ended, ended));
+        // Ending with a warning (e.g. still out after three corrections):
+        // the alarm, not the double tick
+        const SoundState gaveUp { .warning = "X is 0.050 mm from its target",
+                                  .scaleFinishTicks = 2,
+                                  .scaleFinishesEnded = 2 };
+        REQUIRE(tick(ended, gaveUp) == Sound::Alarm);
+    }
 }
 
 TEST_CASE("Approach ticks: faster nearing a manual axis's target, then the alert")

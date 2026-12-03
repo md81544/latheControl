@@ -16,6 +16,9 @@
 
 namespace {
 
+// Why a scale finish ended when everything was stopped (see Model::endFinish())
+const std::string STOPPED = "stopped";
+
 // Sets up monitoring of a motor driver's alarm output, if the config file
 // specifies one for this axis ("Axis1AlarmPin" etc). Without it, faults can't
 // be detected, and the motor behaves as before
@@ -823,7 +826,7 @@ void Model::stopAllMotors()
     }
     for (const int n : { 1, 2 }) {
         if (scaleState(n).finish) {
-            endFinish(n, "stopped");
+            endFinish(n, STOPPED);
         }
     }
     endApproach(1);
@@ -3469,6 +3472,16 @@ bool Model::isFinishingOnScale(int axisNumber) const
     return scaleState(axisNumber).finish.has_value();
 }
 
+int Model::scaleFinishTicks() const
+{
+    return m_scaleFinishTicks;
+}
+
+int Model::scaleFinishesEnded() const
+{
+    return m_scaleFinishesEnded;
+}
+
 bool Model::finishApplies(int axisNumber) const
 {
     return scaleState(axisNumber).finishOnScale && scale(axisNumber)
@@ -3566,8 +3579,11 @@ void Model::startFinish(int axisNumber, long step, const FinishStart& start)
         .approaching = start.firstStep != step,
     };
     if (m->getSpeed() != start.speed) {
-        // (Creeping all the way: see prepareFinish())
+        // (Creeping all the way: see prepareFinish(). It's a finish move
+        // from the start)
         scaleState(axisNumber).finish->speedBeforeCreep = start.speed;
+        scaleState(axisNumber).finish->firstStopTicked = true;
+        ++m_scaleFinishTicks;
     }
     if (start.firstStep != step) {
         MGOLOG(
@@ -3586,6 +3602,12 @@ void Model::advanceFinish(int axisNumber)
         return;
     }
     ScaleFinish& f = *scaleState(axisNumber).finish;
+    // The move it started with has stopped (short, with an approach), and
+    // it now waits for the scale: a tick, so it's heard that it's not done
+    // yet (keys still wait). On the mill that wait is about 2 s
+    if (!std::exchange(f.firstStopTicked, true)) {
+        ++m_scaleFinishTicks;
+    }
     const double margin = scaleApproachMm(axisNumber);
     if (f.backingOff) {
         // (No need to wait for the scale: it's only to come back.) With an
@@ -3693,7 +3715,9 @@ void Model::finishMove(int axisNumber, double position, bool creep)
     const long step = std::lround(position / m->getConversionFactor());
     f.settles = scale(axisNumber)->settleCount();
     m->goToStep(step);
-    if (!m->isRunning() && m->getCurrentStep() != step) {
+    if (m->isRunning()) {
+        ++m_scaleFinishTicks;
+    } else if (m->getCurrentStep() != step) {
         // Refused (e.g. a limit switch, or the driver's alarm)
         endFinish(axisNumber, "the move was refused");
     }
@@ -3712,6 +3736,10 @@ void Model::endFinish(int axisNumber, const std::string& why)
                 scaleState(axisNumber).finish->corrections == 1 ? "" : "s"));
         if (const auto speed = scaleState(axisNumber).finish->speedBeforeCreep) {
             motor(axisNumber)->setSpeed(speedAfterStop(axisNumber, *speed));
+        }
+        // (Stopped, e.g. by Space, the user knows it's over)
+        if (why != STOPPED) {
+            ++m_scaleFinishesEnded;
         }
     }
     scaleState(axisNumber).finish.reset();

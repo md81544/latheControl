@@ -56,6 +56,10 @@ notes.
   → [An array of axes](#an-array-of-axes)
 - `=` and `-` (and the presets) change X's speed during a go-to finishing
   on the scale, e.g. between memory slots. → [Using the mill scales](#using-the-mill-scales)
+- The ticks while finishing on the scale (one at the first stop and one
+  per move after, a double tick at
+  the end): loud enough, and easy to tell from Y's and Z's.
+  → [Using the mill scales](#using-the-mill-scales)
 - `W` turns A the same way as Up. → [An array of axes](#an-array-of-axes)
 - Memory slots on Y and Z, and going to them by hand; halving (`YH`)
   since the leader-key fix; typing a slot's value in (`YI`, `ZI`).
@@ -2678,6 +2682,18 @@ notes.
       waiting (keys still act in order). While it creeps, they change the
       speed it goes back to, not the creep's. They still wait during a
       nudge or other motion sequence, which sets its own speed
+    - **Done (3 Dec 2026), not yet tried on the mill: sounds while
+      finishing on the scale.** Keys pressed while it settled seemed to do
+      nothing, until it was clear it was still finishing. Now
+      `SoundScaleFinishTick` (a tick) plays when the move stops (short,
+      with an approach) to wait for the scale, and as each of its own
+      moves starts (a creep, a correction or a back off); and
+      `SoundScaleFinished` (a double tick) when it ends, other than by a
+      stop. A warning's alarm outranks it. Both are 45 ms sine bursts as loud as tick.wav, at
+      about 1040 Hz rather than 1390, so they're told apart from Y's and
+      Z's ticks (sounds/make_scale_finish_sounds.py). The tick at the first
+      stop was added the same day: that silent wait (about 2 s on the mill)
+      was where keys had seemed dead
     - **Found (14 Nov 2026): X's pulley was slipping** on the stepper's
       shaft (perhaps from all that running against the lock). Tightening
       its two grub screws made repeatability far better. The backlash

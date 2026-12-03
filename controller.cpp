@@ -34,6 +34,8 @@ Controller::Controller(Model* model)
     m_alertSound = model->config().read("SoundAlert", "");
     m_alarmSound = model->config().read("SoundAlarm", "");
     m_tickSound = model->config().read("SoundTick", "");
+    m_scaleFinishTickSound = model->config().read("SoundScaleFinishTick", "");
+    m_scaleFinishedSound = model->config().read("SoundScaleFinished", "");
     if (!m_tickSound.empty()) {
         const auto& config = model->config();
         const ApproachTicks::Settings defaults;
@@ -67,7 +69,11 @@ Controller::Controller(Model* model)
         m_soundPlayer = fmt::format(
             "sudo -u {} env XDG_RUNTIME_DIR=/run/user/{} {}", sudoUser, sudoUid, m_soundPlayer);
     }
-    for (const std::string* file : { &m_alertSound, &m_alarmSound, &m_tickSound }) {
+    for (const std::string* file : { &m_alertSound,
+                                     &m_alarmSound,
+                                     &m_tickSound,
+                                     &m_scaleFinishTickSound,
+                                     &m_scaleFinishedSound }) {
         if (!file->empty() && !std::filesystem::exists(*file)) {
             MGOLOG("Sound file not found: " << *file);
         }
@@ -188,9 +194,21 @@ std::optional<Sound> Controller::approachTickSound(std::optional<Sound> sound)
 
 void Controller::playSound(Sound sound)
 {
-    const std::string& file = sound == Sound::Tick ? m_tickSound
-        : sound == Sound::Alert                    ? m_alertSound
-                                                   : m_alarmSound;
+    const std::string& file = [&]() -> const std::string& {
+        switch (sound) {
+            case Sound::Tick:
+                return m_tickSound;
+            case Sound::ScaleFinishTick:
+                return m_scaleFinishTickSound;
+            case Sound::ScaleFinished:
+                return m_scaleFinishedSound;
+            case Sound::Alert:
+                return m_alertSound;
+            case Sound::Alarm:
+                break;
+        }
+        return m_alarmSound;
+    }();
     if (file.empty() || m_soundPlayerFailed) {
         return;
     }

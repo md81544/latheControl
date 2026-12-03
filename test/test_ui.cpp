@@ -3829,6 +3829,10 @@ TEST_CASE("UI: finishing moves on the scale")
         REQUIRE(finishedAt(1.0));
         REQUIRE(t.model.motorPosition(1) == Approx(1.0).margin(0.011));
         REQUIRE(t.model.getWarning().empty());
+        // (For the sounds: the stop to wait for the scale, one correction,
+        // and the end)
+        REQUIRE(t.model.scaleFinishTicks() == 2);
+        REQUIRE(t.model.scaleFinishesEnded() == 1);
     }
     SECTION("Past the target: backs off and approaches again")
     {
@@ -3858,6 +3862,8 @@ TEST_CASE("UI: finishing moves on the scale")
         REQUIRE(t.model.isFinishingOnScale(1));
         t.model.stopAllMotors();
         REQUIRE(!t.model.isFinishingOnScale(1));
+        // (No sound for the end: the user stopped it)
+        REQUIRE(t.model.scaleFinishesEnded() == 0);
     }
     SECTION("Turned off: no correction (just the re-base)")
     {
@@ -3921,9 +3927,13 @@ TEST_CASE("UI: a move closer than the approach creeps all the way")
     t.model.goToPosition(1, 0.1);
     REQUIRE(t.model.isMotorRunning(1));
     REQUIRE(t.model.motorSpeed(1) == Approx(20.0));
+    // (A creep from the start: a tick, for the sounds, and none when it
+    // stops, as it's ticked already)
+    REQUIRE(t.model.scaleFinishTicks() == 1);
     REQUIRE(
         t.runUntil([&] { return !t.model.isFinishingOnScale(1) && !t.model.isMotorRunning(1); }));
     REQUIRE(*t.model.scalePositionMm(1) == Approx(0.1).margin(0.011));
+    REQUIRE(t.model.scaleFinishTicks() == 1);
     // (Back to its speed, which is below the reset)
     REQUIRE(t.model.motorSpeed(1) == Approx(60.0));
 }

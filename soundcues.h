@@ -11,10 +11,13 @@ namespace mgo {
 class Model;
 
 // The sounds that can be played (each a WAV file set in the config: see
-// SoundAlert, SoundAlarm and SoundTick in lc.cfg), least important first:
-// when more than one is due at once, the last of them plays
+// SoundAlert, SoundAlarm, SoundTick, SoundScaleFinishTick and
+// SoundScaleFinished in lc.cfg), least important first: when more than one
+// is due at once, the last of them plays
 enum class Sound {
     Tick, // A manual axis nearing its go-to's target (see ApproachTicks)
+    ScaleFinishTick, // A move finishing on the scale waits for it, or creeps or corrects
+    ScaleFinished, // A move has finished on the scale, so keys act again
     Alert, // The program is waiting for the user, e.g. Enter between passes
     Alarm // Something has gone wrong, e.g. a fault or a warning
 };
@@ -29,6 +32,8 @@ struct SoundState {
     MultiPass::State multiPassState { MultiPass::State::Idle };
     bool movingToStart { false }; // Model::multiPassMovingToStart()
     bool atStart { false }; // Model::multiPassAtStart()
+    int scaleFinishTicks { 0 }; // Model::scaleFinishTicks()
+    int scaleFinishesEnded { 0 }; // Model::scaleFinishesEnded()
 };
 
 SoundState soundStateOf(const Model& model);
@@ -40,7 +45,10 @@ SoundState soundStateOf(const Model& model);
 // first", as the user is already looking). The alert is for when the program
 // stops to wait for the user: a multi-pass pausing between passes, finishing,
 // or arriving at its start. Ordinary dialogs, which the user opened, have no
-// sound
+// sound. While a move finishes on the scale, keys wait (other than Space and
+// the speed keys), so it's heard: the move stopping to wait for the scale, each of its own
+// moves (a creep, a correction
+// or a back off) as it starts, and its end (but not a stop, e.g. Space)
 class SoundCues {
 public:
     using Clock = std::chrono::steady_clock;

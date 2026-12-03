@@ -16,6 +16,8 @@ SoundState soundStateOf(const Model& model)
         .multiPassState = model.multiPass().state(),
         .movingToStart = model.multiPassMovingToStart(),
         .atStart = model.multiPassAtStart(),
+        .scaleFinishTicks = model.scaleFinishTicks(),
+        .scaleFinishesEnded = model.scaleFinishesEnded(),
     };
 }
 
@@ -48,6 +50,14 @@ SoundCues::update(const SoundState& afterKeys, const SoundState& now, Clock::tim
         && now.multiPassState == State::Idle;
     if (waiting || arrivedAtStart) {
         return Sound::Alert;
+    }
+    // (Since the last tick: a move can start, or a finish end, while the keys
+    // are acted on, as well as while the status is checked)
+    if (now.scaleFinishesEnded > last.scaleFinishesEnded) {
+        return Sound::ScaleFinished;
+    }
+    if (now.scaleFinishTicks > last.scaleFinishTicks) {
+        return Sound::ScaleFinishTick;
     }
     return std::nullopt;
 }

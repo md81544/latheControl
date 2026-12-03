@@ -58,6 +58,8 @@ private:
     std::string m_alertSound;
     std::string m_alarmSound;
     std::string m_tickSound;
+    std::string m_scaleFinishTickSound;
+    std::string m_scaleFinishedSound;
     std::string m_soundPlayer;
     bool m_soundPlayerFailed { false };
     // The ticks as each manual axis nears its go-to's target (only with

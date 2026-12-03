@@ -631,8 +631,16 @@ public:
     void toggleFinishOnScale(int axisNumber);
     bool isFinishingOnScale(int axisNumber) const;
     // Whether either motorised axis is finishing a move on its scale (keys
-    // wait meanwhile)
+    // wait, except the speed keys)
     bool anyFinishingOnScale() const;
+    // Counts, for the sounds (see SoundCues), of both axes together: the
+    // ticks due while finishing on the scale (when the move it started with
+    // stops and it waits for the scale, and as each of its own moves starts:
+    // a creep, a correction or a back off), and the finishes ended other
+    // than by a stop (e.g. Space). A finish ending with a warning counts
+    // too; the warning's alarm drowns it
+    int scaleFinishTicks() const;
+    int scaleFinishesEnded() const;
 #ifdef FAKE
     // The simulated scale, if the axis has a serial one (for the tests)
     FakeDroScale* fakeScale(int axisNumber);
@@ -1007,6 +1015,10 @@ private:
         // The speed before creeping (at AxisNScaleApproachSpeed), to go back
         // to after
         std::optional<double> speedBeforeCreep;
+        // Whether the tick for its first move stopping has been counted (see
+        // scaleFinishTicks()); or isn't wanted, as that move was a creep,
+        // which ticked as it started
+        bool firstStopTicked { false };
     };
     // Where a positioning move which is to finish on the scale goes first
     // (see prepareFinish())
@@ -1432,6 +1444,9 @@ private:
     // The return's approach has just re-based axis 1 at the pass's start, so
     // cutReady() needn't wait for its scale again
     bool m_returnApproachRebased { false };
+    // (See scaleFinishTicks())
+    int m_scaleFinishTicks { 0 };
+    int m_scaleFinishesEnded { 0 };
     // Whether a multi-pass's move of the feed axis (the feed before a pass)
     // or the cut axis (a cut, a return, or a move to a pass's start; not a
     // radius's path, nor with the feed axis following) is to approach
