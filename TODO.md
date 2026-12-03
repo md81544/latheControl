@@ -60,6 +60,9 @@ notes.
   per move after, a double tick at
   the end): loud enough, and easy to tell from Y's and Z's.
   → [Using the mill scales](#using-the-mill-scales)
+- Alt no longer sticks down (plain arrows doing rapids): watch for it
+  again, and for "Alt was taken as held" or "Keyboard lost" in lc.log.
+  → [Alt stuck down](#alt-stuck-down)
 - `W` turns A the same way as Up. → [An array of axes](#an-array-of-axes)
 - Memory slots on Y and Z, and going to them by hand; halving (`YH`)
   since the leader-key fix; typing a slot's value in (`YI`, `ZI`).
@@ -612,6 +615,37 @@ notes.
       modes left the previous mode's text on screen. Leaving threading
       resets Z's speed in `changeMode()`, however it's left (was
       `processModeInputKeys()`, now removed)
+
+#### Alt stuck down
+
+- Seen on the mill twice (the second time on 3 Dec 2026): now and then a
+      plain `Left` or `Right` was a rapid, as if Alt were held. It
+      couldn't be made to happen again at will.
+- The cause: the view keeps its own note of Alt being held
+      (`m_altHeld`, because AltGr isn't reported as an Alt modifier),
+      cleared only when Alt's release reaches the main window. If that
+      release went elsewhere, Alt was taken as held from then on, so every
+      arrow was a rapid, until Alt was next pressed and let go in the main
+      window (which is why it went away again). Ways it could go
+      elsewhere:
+    - A dialog opening while Alt is still held, e.g. as a rapid ends: the
+      scale mismatch dialog (mill only, so the likeliest), the limit
+      switch one, or the backlash report. The dialog gets the release.
+    - The window losing the keyboard otherwise (e.g. to the window
+      manager).
+    - Under X11, Shift turns left Alt into Meta, so Alt, then Shift, then
+      letting go of Alt releases Meta, not Alt.
+    - The same applied to a rapid's arrow (`m_rapidQtKey`): if its release
+      went elsewhere, presses of that arrow were swallowed as repeats.
+- **Done (3 Dec 2026):** losing the keyboard (focus out, or the window
+      being deactivated) counts as letting go of Alt and the rapid's
+      arrow, which stops a rapid. A Meta release with Alt held is Alt's
+      release. Under X11, a key press whose modifiers say left Alt isn't
+      held clears the note (logged), as a backstop. And a rapid's release
+      now slows it down even with a dialog open (none opens during a rapid
+      at present, but a rapid must never carry on with nothing held). UI
+      tests for the dialog and Meta cases (they failed before the fix).
+      Not yet tried on the machine.
 
 ### Multi-pass
 

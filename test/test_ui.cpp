@@ -347,6 +347,85 @@ TEST_CASE("UI: a rapid's key repeating, unmarked, doesn't stop it")
     REQUIRE(allKeys(view) == Keys { mgo::key::LEFT });
 }
 
+TEST_CASE("UI: Alt let go in a dialog isn't taken as held afterwards")
+{
+    TestModel tm;
+    mgo::ViewQt view;
+    view.initialise(tm.model);
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    // (The view doesn't activate its window on the offscreen platform)
+    w->activateWindow();
+    REQUIRE(QTest::qWaitForWindowActive(w));
+
+    // Alt held as a dialog opens (e.g. the scale mismatch one, as a rapid
+    // ends), and let go while it's open: the release goes to the dialog. The
+    // main window losing the keyboard counts as letting go
+    QTest::keyPress(w, Qt::Key_Alt);
+    REQUIRE(allKeys(view).empty());
+    whenDialogShows([](QWidget* dialog) {
+        QTest::keyRelease(inputWidget(dialog), Qt::Key_Alt);
+        QTest::keyClick(inputWidget(dialog), Qt::Key_Q);
+    });
+    getInput(view, mgo::Input::Type::PressAnyKey, "Warning", { "Some text" });
+    REQUIRE(allKeys(view) == Keys { mgo::key::RAPID_RELEASED });
+
+    // So an arrow afterwards is a jog, not a rapid
+    QTest::keyPress(w, Qt::Key_Left);
+    REQUIRE(allKeys(view) == Keys { mgo::key::LEFT });
+    QTest::keyRelease(w, Qt::Key_Left);
+    REQUIRE(allKeys(view).empty());
+}
+
+TEST_CASE("UI: a rapid's arrow let go in a dialog isn't taken as held afterwards")
+{
+    TestModel tm;
+    mgo::ViewQt view;
+    view.initialise(tm.model);
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    w->activateWindow();
+    REQUIRE(QTest::qWaitForWindowActive(w));
+
+    QTest::keyPress(w, Qt::Key_Alt);
+    QTest::keyPress(w, Qt::Key_Left, Qt::AltModifier);
+    REQUIRE(allKeys(view) == Keys { mgo::key::AltLeft });
+    // Both let go while a dialog has the keyboard: the rapid stops as the
+    // dialog takes it
+    whenDialogShows([](QWidget* dialog) {
+        QTest::keyRelease(inputWidget(dialog), Qt::Key_Left, Qt::AltModifier);
+        QTest::keyRelease(inputWidget(dialog), Qt::Key_Alt);
+        QTest::keyClick(inputWidget(dialog), Qt::Key_Q);
+    });
+    getInput(view, mgo::Input::Type::PressAnyKey, "Warning", { "Some text" });
+    REQUIRE(allKeys(view) == Keys { mgo::key::RAPID_RELEASED });
+
+    // Left isn't swallowed as the rapid's repeat, nor taken as a rapid
+    QTest::qWait(150); // (past the ignoring of the same key within 100ms)
+    QTest::keyPress(w, Qt::Key_Left);
+    REQUIRE(allKeys(view) == Keys { mgo::key::LEFT });
+}
+
+TEST_CASE("UI: Alt let go as Meta (with Shift held) is let go")
+{
+    TestModel tm;
+    mgo::ViewQt view;
+    view.initialise(tm.model);
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+
+    // Under X11, Shift turns left Alt into Meta, so Alt, then Shift, then
+    // letting go of Alt releases Meta
+    QTest::keyPress(w, Qt::Key_Alt);
+    QTest::keyPress(w, Qt::Key_Shift, Qt::AltModifier);
+    QKeyEvent metaRelease(QEvent::KeyRelease, Qt::Key_Meta, Qt::ShiftModifier);
+    QApplication::sendEvent(w, &metaRelease);
+    REQUIRE(allKeys(view) == Keys { mgo::key::RAPID_RELEASED });
+    QTest::keyRelease(w, Qt::Key_Shift);
+    QTest::keyPress(w, Qt::Key_Right);
+    REQUIRE(allKeys(view) == Keys { mgo::key::RIGHT });
+}
+
 TEST_CASE("UI: auto-repeated keys are ignored")
 {
     TestModel tm;

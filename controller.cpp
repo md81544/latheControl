@@ -469,8 +469,12 @@ void Controller::processKeyPress()
     if ((k & ~key::JOYSTICK) == key::RAPID_RELEASED) {
         // A rapid's key (or stick) let go: the rapid slows down to a stop,
         // if it can. Otherwise it's Space, as it always was: it stops
-        // everything at once
-        if (!m_view->isDialogOpen() && m_model->rapidReleased()) {
+        // everything at once. (Also with a dialog open. None opens during a
+        // rapid at present: a key that opens one stops it first, and the ones
+        // that open by themselves wait for the motors to stop. But if one
+        // ever did, it would take the keyboard, which the view takes as
+        // letting go, and a rapid must never carry on with nothing held)
+        if (m_model->rapidReleased()) {
             MGOLOG("Rapid released: slowing down to a stop");
             return;
         }

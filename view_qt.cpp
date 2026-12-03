@@ -288,6 +288,16 @@ protected:
         if (isModifierKey(qtKey)) {
             return;
         }
+        // Under X11, a key press carries the modifiers held at the time, so
+        // if it says left Alt isn't held, it isn't, whatever we thought. (A
+        // backstop, in case its release went astray some other way than the
+        // ones handled below. AltGr isn't reported as Alt, so that can't be
+        // checked like this)
+        if (m_altHeld && QGuiApplication::platformName() == "xcb"
+            && !(event->modifiers() & Qt::AltModifier)) {
+            MGOLOG("Alt was taken as held, but X says it isn't: forgetting it");
+            m_altHeld = false;
+        }
         // While a rapid's arrow key is held, a press of it is a repeat, whether
         // or not Qt says so (see RAPID_RELEASE_MS): it keeps going. (Also if
         // Alt has been let go, which stopped it: the repeat mustn't start a
@@ -335,6 +345,15 @@ protected:
             m_keys.push_back(key::RAPID_RELEASED);
             return;
         }
+        // Under X11, Shift turns left Alt into Meta: pressing Alt, then Shift,
+        // then letting go of Alt (with Shift still down) releases Meta. That
+        // must count as letting go of Alt, or Alt would be taken as held from
+        // then on, and every arrow would be a rapid
+        if (qtKey == Qt::Key_Meta && m_altHeld) {
+            m_altHeld = false;
+            m_keys.push_back(key::RAPID_RELEASED);
+            return;
+        }
         if (qtKey == m_rapidQtKey) {
             // (Unless it's a repeat: see RAPID_RELEASE_MS)
             m_rapidReleaseTimer.start();
@@ -342,6 +361,26 @@ protected:
         }
         if (isArrowKey(qtKey) && altPressed(event)) {
             m_keys.push_back(key::RAPID_RELEASED);
+        }
+    }
+
+    // Key releases only come here while this window has the keyboard. If it
+    // loses it with Alt or a rapid's arrow held (e.g. a dialog, such as the
+    // scale mismatch one, opening as a rapid ends, or the window manager
+    // taking it), their releases go elsewhere. Alt would then be taken as
+    // held from then on, so every arrow was a rapid (seen on the mill, twice,
+    // up to 3 Dec 2026). So losing the keyboard counts as letting go
+    void focusOutEvent(QFocusEvent* event) override
+    {
+        QWidget::focusOutEvent(event);
+        letGoOfHeldKeys();
+    }
+
+    void changeEvent(QEvent* event) override
+    {
+        QWidget::changeEvent(event);
+        if (event->type() == QEvent::ActivationChange && !isActiveWindow()) {
+            letGoOfHeldKeys();
         }
     }
 
@@ -361,6 +400,21 @@ protected:
     }
 
 private:
+    // Forgets Alt and a rapid's arrow, as if they'd been let go (which stops
+    // a rapid, as letting go of either would)
+    void letGoOfHeldKeys()
+    {
+        const bool held = m_altHeld || m_altGrHeld || m_rapidQtKey != 0;
+        m_altHeld = false;
+        m_altGrHeld = false;
+        m_rapidQtKey = 0;
+        m_rapidReleaseTimer.stop();
+        if (held) {
+            MGOLOG("Keyboard lost with Alt or a rapid's arrow held: taken as let go");
+            m_keys.push_back(key::RAPID_RELEASED);
+        }
+    }
+
     bool altPressed(const QKeyEvent* event) const
     {
         // Right Alt is often AltGr on Linux, which Qt doesn't report as an Alt
