@@ -210,6 +210,9 @@ notes.
 - (Very low: reflash the mill's DRO sender for lc alone if TouchDRO goes,
   with its smoothing off and a faster rate, to shorten the settle; back it up
   first.) → [Interfacing with the mill scales](#interfacing-with-the-mill-scales)
+- Phone notifications through Home Assistant (a long move finished, an
+  alarm, lc gone quiet), turned on from the UI only when wanted.
+  → [Notifications](#notifications)
 
 ## Notes
 
@@ -370,6 +373,63 @@ notes.
           held open
         - The same config is on the mill too (done by the user, noted
           2026-11-20)
+
+#### Notifications
+
+- **The idea (2026-12-04):** while running a fly-cut spring pass on the
+  mill at 4 mm/min over 100 mm (25 minutes), a notification on the phone
+  when it finished would have been nice, so the mill could be left for a
+  while. The same would do for an axis stall or other alarm. Not planned
+  yet; these are the thoughts so far
+- **Off unless turned on, from the UI.** Most of the time nobody wants
+  their phone buzzing, so notifications start off every time lc starts,
+  and are turned on by hand (a toggle in the menu, with a leader-key
+  shortcut, like auto-retract) for a job that'll be left running. The
+  status line shows when they're on. With no notifier in the config, the
+  toggle says so rather than turning on
+- **Reuse SoundCues' events.** It already decides the alert (the program
+  is waiting for the user: a pass done, a multi-pass finished) and the
+  alarm (a driver fault, a limit, a scale mismatch, a new warning). A
+  notifier is one more output for those, beside `playSound()`
+- **Not spamming:**
+    - A new "long move finished" event: a feed or go-to reaching its stop
+      or target only notifies if it took longer than a configured time
+      (2 minutes, say), so jogging and ordinary moves never do. A plain
+      feed has no sound cue for this today unless it finishes on the scale
+    - The same rate limit as the sounds: the same alarm at most once in
+      a while, not every time a warning flickers
+    - Perhaps turn itself off after the job's finish has been sent, so
+      it's never left on by mistake (to decide)
+- **How it's sent:** a config-driven command, like `SoundPlayer`, run
+  detached with QProcess so a slow or missing network never holds up the
+  tick loop (and nowhere near the motor threads). E.g. `NotifyCommand`
+  with `%e` (event) and `%m` (message) filled in, running `curl -s -m 5`
+  against a Home Assistant webhook; an automation there calls
+  `notify.mobile_app_<phone>`. lc needn't know about Home Assistant, so
+  ntfy or Pushover would work the same way. The webhook id is effectively
+  a password, so it shouldn't be in the repo's .cfg files
+- **The message** names the machine (from the config), the event, the
+  axis positions, and for a finish, how long it took
+- **A dead-man's switch** matters more than the finish message when the
+  machine's left: if lc crashes, the Pi hangs or the power goes, nothing
+  says so. While notifications are on, send a heartbeat every 30–60 s,
+  and have a Home Assistant automation notify when they stop arriving
+  (and when they stop because notifications were turned off, it mustn't
+  look like a crash: send an "off" event first). MQTT's last will does
+  this for free, and would also give position and state sensors, but needs
+  a broker and a client library; only worth it for a dashboard
+- **Limits:**
+    - A stall is only reported if it's detected: by a closed-loop driver's
+      alarm, or by the scale on an axis with one. An open-loop axis with
+      no scale (the lathe's X, for now) stalls silently
+    - Notifications only tell; the machine still has to make itself safe.
+      lc doesn't control the spindle, so after a stall on a fly cut the
+      cutter keeps rubbing. Home Assistant could cut the spindle's power
+      (a contactor, behind a no-volt release so it can't restart by
+      itself), but that's a separate, more serious decision
+- **Testing:** a fake notifier in the tests which records the events, to
+  check what's sent (and what isn't) for long and short moves, alarms,
+  the toggle, and the heartbeat
 
 #### Ticks nearing a target
 
