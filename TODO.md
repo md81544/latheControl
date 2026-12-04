@@ -210,9 +210,9 @@ notes.
 - (Very low: reflash the mill's DRO sender for lc alone if TouchDRO goes,
   with its smoothing off and a faster rate, to shorten the settle; back it up
   first.) → [Interfacing with the mill scales](#interfacing-with-the-mill-scales)
-- Phone notifications through Home Assistant (a long move finished, an
-  alarm, lc gone quiet), turned on from the UI only when wanted.
-  → [Notifications](#notifications)
+- Home Assistant: phone notifications (a long move finished, an alarm, lc
+  gone quiet), a remote view of the axes, and a remote stop, all turned on
+  from the UI only when wanted. → [Home Assistant](#home-assistant)
 
 ## Notes
 
@@ -374,19 +374,26 @@ notes.
         - The same config is on the mill too (done by the user, noted
           2026-11-20)
 
-#### Notifications
+#### Home Assistant
 
 - **The idea (2026-12-04):** while running a fly-cut spring pass on the
   mill at 4 mm/min over 100 mm (25 minutes), a notification on the phone
   when it finished would have been nice, so the mill could be left for a
-  while. The same would do for an axis stall or other alarm. Not planned
-  yet; these are the thoughts so far
-- **Off unless turned on, from the UI.** Most of the time nobody wants
-  their phone buzzing, so notifications start off every time lc starts,
-  and are turned on by hand (a toggle in the menu, with a leader-key
-  shortcut, like auto-retract) for a job that'll be left running. The
-  status line shows when they're on. With no notifier in the config, the
+  while. The same would do for an axis stall or other alarm. That led on
+  to a remote view of the axes' positions, and a remote stop for the
+  stepper-driven axes. Not planned yet; these are the thoughts so far
+- **One toggle, off unless turned on, from the UI.** Most of the time
+  nobody wants their phone buzzing, so it starts off every time lc
+  starts, and is turned on by hand (a toggle in the menu, with a
+  leader-key shortcut, like auto-retract) for a job that'll be left
+  running. The status line shows when it's on. The one toggle covers
+  everything below: while it's on, lc connects, publishes the positions,
+  accepts a stop and sends notifications; while it's off, lc makes no
+  network connection at all. With nothing set up in the config, the
   toggle says so rather than turning on
+
+##### Notifications
+
 - **Reuse SoundCues' events.** It already decides the alert (the program
   is waiting for the user: a pass done, a multi-pass finished) and the
   alarm (a driver fault, a limit, a scale mismatch, a new warning). A
@@ -398,38 +405,83 @@ notes.
       feed has no sound cue for this today unless it finishes on the scale
     - The same rate limit as the sounds: the same alarm at most once in
       a while, not every time a warning flickers
-    - Perhaps turn itself off after the job's finish has been sent, so
-      it's never left on by mistake (to decide)
-- **How it's sent:** a config-driven command, like `SoundPlayer`, run
-  detached with QProcess so a slow or missing network never holds up the
-  tick loop (and nowhere near the motor threads). E.g. `NotifyCommand`
-  with `%e` (event) and `%m` (message) filled in, running `curl -s -m 5`
-  against a Home Assistant webhook; an automation there calls
-  `notify.mobile_app_<phone>`. lc needn't know about Home Assistant, so
-  ntfy or Pushover would work the same way. The webhook id is effectively
-  a password, so it shouldn't be in the repo's .cfg files
+    - **Decided (2026-12-04):** the toggle turns itself off once the
+      job's finish has been sent, so it's never left on by mistake. (An
+      alarm leaves it on: there may be more to hear, e.g. the remote stop
+      below being used.) Turning off closes the connection cleanly, so it
+      isn't taken for a crash
 - **The message** names the machine (from the config), the event, the
   axis positions, and for a finish, how long it took
 - **A dead-man's switch** matters more than the finish message when the
   machine's left: if lc crashes, the Pi hangs or the power goes, nothing
-  says so. While notifications are on, send a heartbeat every 30–60 s,
-  and have a Home Assistant automation notify when they stop arriving
-  (and when they stop because notifications were turned off, it mustn't
-  look like a crash: send an "off" event first). MQTT's last will does
-  this for free, and would also give position and state sensors, but needs
-  a broker and a client library; only worth it for a dashboard
-- **Limits:**
-    - A stall is only reported if it's detected: by a closed-loop driver's
-      alarm, or by the scale on an axis with one. An open-loop axis with
-      no scale (the lathe's X, for now) stalls silently
-    - Notifications only tell; the machine still has to make itself safe.
-      lc doesn't control the spindle, so after a stall on a fly cut the
-      cutter keeps rubbing. Home Assistant could cut the spindle's power
-      (a contactor, behind a no-volt release so it can't restart by
-      itself), but that's a separate, more serious decision
-- **Testing:** a fake notifier in the tests which records the events, to
-  check what's sent (and what isn't) for long and short moves, alarms,
-  the toggle, and the heartbeat
+  says so. With MQTT (below), the broker's last will does this: Home
+  Assistant notifies when lc drops off without saying goodbye. (Without
+  MQTT it would need a heartbeat every 30–60 s, and an "off" event before
+  stopping it, so turning off doesn't look like a crash)
+
+##### How it's sent
+
+- **Notifications alone** could be a config-driven command, like
+  `SoundPlayer`, run detached with QProcess so a slow or missing network
+  never holds up the tick loop: e.g. `NotifyCommand` with `%e` (event) and
+  `%m` (message) filled in, running `curl -s -m 5` against a Home
+  Assistant webhook, and an automation there calling
+  `notify.mobile_app_<phone>`. No new libraries, and ntfy or Pushover
+  would work the same way
+- **The remote view and stop need MQTT,** and once it's there the
+  notifications should use it too, rather than having two ways out. With
+  Home Assistant's MQTT discovery, lc announces its axes and they appear
+  as entities with no YAML. The client runs on its own thread, away from
+  the pinned motor cores; the tick only hands it values, and incoming
+  messages reach the controller through the event loop. libmosquitto is
+  in Bookworm; check whether Qt's own MQTT module is packaged for it
+  before choosing
+- **Secrets** (the broker's password, or a webhook id, which is
+  effectively a password) stay out of the repo's .cfg files, e.g. in a
+  separate local file
+
+##### Remote view
+
+- Each axis's position as a sensor, plus the state (idle, moving, a
+  multi-pass and its pass, faulted) and the toggle's own state. Published
+  about once a second, or when a position changes by more than 0.01 mm,
+  never every tick
+- Home Assistant keeps history, so a graph of an axis over a long pass
+  shows a stall as a flat line
+- **Try first, with no code:** VNC (built into Pi OS; easy on the mill's
+  X11) shows lc's whole screen, which says more than a few numbers. Make
+  it view-only, or it can start moves too. A cheap camera on the machine,
+  in Home Assistant, shows whether the cut itself is all right, which no
+  position can
+
+##### Remote stop
+
+- **Stop only, permanently.** Never a remote move or start: nobody is at
+  the machine to see what's in the way. It also keeps the security
+  question small (the worst anyone on the network can do is stop a cut),
+  though the broker still gets a username and password
+- It becomes the same key code as Space and goes through the controller
+  on the event loop, so it behaves exactly as Space does (a multi-pass
+  included), and nothing new touches the motor threads
+- Its result comes back as state (the axes shown stopped), so Home
+  Assistant shows the stop happened, not just that it was sent
+- **It isn't an E-stop:** it relies on the Wi-Fi, the broker, Home
+  Assistant and lc all working
+
+##### Limits and testing
+
+- A stall is only reported if it's detected: by a closed-loop driver's
+  alarm, or by the scale on an axis with one. An open-loop axis with no
+  scale (the lathe's X, for now) stalls silently
+- None of this makes the machine safe on its own. lc doesn't control the
+  spindle, so after a stall or a remote stop on a fly cut the cutter keeps
+  rubbing. Home Assistant could cut the spindle's power (a contactor,
+  behind a no-volt release so it can't restart by itself), but that's a
+  separate, more serious decision
+- **Testing:** a fake client in the tests which records what's published
+  and can inject a stop, to check what's sent (and what isn't) for long
+  and short moves and alarms, the toggle turning itself off after a
+  finish, and that a remote stop does exactly what Space does
 
 #### Ticks nearing a target
 
