@@ -1546,6 +1546,20 @@ notes.
           rapid's arrow, still held, closed it at once (choosing "keep X's
           position", unseen). Fixed: "press any key" now ignores repeats,
           arrows, and anything with Alt
+    - **Still stalling now and then (5 Dec 2026), and not only at the
+      ends:** one stall was in the middle of the table, where the gibs
+      aren't as tight. `Axis1RampingSpeed` at 30 made no difference, which
+      fits a lack of torque at speed rather than too steep a ramp (one of
+      the 19 Nov stalls came at a steady 800 mm/min). Trying next:
+      `Axis1MaxMotorRpm` 650, so rapids go at 650 mm/min (about 520 rpm at
+      the motor, rather than 625). Ideas if that isn't enough: check the
+      driver's supply voltage and current; a closed-loop driver for X;
+      carry the step delay's fractional microseconds over, as near the top
+      of the ramp the speed rises in jumps of about 8% (536, 577, 625 rpm);
+      a ramp with constant acceleration over time (the present one adds a
+      fixed rpm per step, so it accelerates hardest near full speed); and
+      logging the longest gap between steps in each move, to rule out a
+      timing hiccup
 
 #### Rapid speed units
 
