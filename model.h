@@ -201,6 +201,13 @@ public:
     double motorPosition(int axisNumber) const;
     // Shown on the status line, e.g. "stopped" or "Going to 10.000"
     std::string axisStatus(int axisNumber) const;
+    // While a motorised axis moves to a position (going to one, returning to
+    // a memory slot, a rapid, a multi-pass's cut and so on), roughly how many
+    // seconds it has to go: the distance left at the speed set. Ramping and
+    // a finish on the scale add a little. None while it's stopped, jogging
+    // (it has no end), following the spindle for a thread (its speed is the
+    // spindle's), or for X while it follows Z for a taper
+    std::optional<double> axisSecondsToGo(int axisNumber) const;
     // Moves to a position, or by an offset from where it is (which
     // repeatLastRelativeMove() repeats). Axis 1's moves follow the taper or
     // the thread, in those modes, and finish on its scale, if it has one. A

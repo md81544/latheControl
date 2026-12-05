@@ -2248,6 +2248,28 @@ bool Model::hasAxis(int axisNumber) const
     return manualAxis(axisNumber) != nullptr;
 }
 
+std::optional<double> Model::axisSecondsToGo(int axisNumber) const
+{
+    // (No motor before initialise(), which the view may be drawn before)
+    const StepperMotor* m = motor(axisNumber);
+    if (!m || !m->isRunning() || m->isFollowing() || (axisNumber == 2 && m_mode == Mode::Taper)) {
+        return std::nullopt;
+    }
+    // (A jog goes to the furthest step there is, so has no end to time)
+    const long target = m->getTargetStep();
+    if (target == INF_LEFT || target == INF_RIGHT) {
+        return std::nullopt;
+    }
+    // (All read without the motor's lock, so nothing here holds up its thread)
+    const double speed = m->getSpeed(); // (Units per minute)
+    if (speed <= 0.0) {
+        return std::nullopt;
+    }
+    const double distance
+        = std::abs(static_cast<double>(target - m->getCurrentStep()) * m->getConversionFactor());
+    return distance / speed * 60.0;
+}
+
 bool Model::isMotorRunning(int axisNumber) const
 {
     return motor(axisNumber)->isRunning();

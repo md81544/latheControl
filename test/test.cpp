@@ -6539,6 +6539,36 @@ TEST_CASE("Model:   faster and slower step finely at low speeds, coarsely above"
     REQUIRE(model.motorSpeed(2) == Approx(1.0));
 }
 
+TEST_CASE("Model:   a move's time to go, from its distance left and its speed")
+{
+    mgo::MockConfigReader config;
+    mgo::MockGpio gpio(false);
+    mgo::Model model(gpio, config);
+    model.initialise();
+    REQUIRE(runUntilStopped(model));
+    // Stopped: none
+    REQUIRE(!model.axisSecondsToGo(1));
+    REQUIRE(!model.axisSecondsToGo(2));
+
+    // 10 mm at 10 mm/min is a minute (less the little it's gone already)
+    model.setMotorSpeed(1, 10.0);
+    model.goToOffset(1, 10.0);
+    REQUIRE(model.isMotorRunning(1));
+    REQUIRE(model.axisSecondsToGo(1));
+    REQUIRE(*model.axisSecondsToGo(1) == Approx(60.0).epsilon(0.05));
+    REQUIRE(!model.axisSecondsToGo(2));
+    model.stopAllMotors();
+    REQUIRE(runUntilStopped(model));
+    REQUIRE(!model.axisSecondsToGo(1));
+
+    // A jog has no end, so none
+    model.move(2, mgo::AxisDirection::Forward);
+    REQUIRE(model.isMotorRunning(2));
+    REQUIRE(!model.axisSecondsToGo(2));
+    model.stopAllMotors();
+    REQUIRE(runUntilStopped(model));
+}
+
 TEST_CASE("Model:   faster goes up to the axis's maximum, and no further")
 {
     // Axis1MaxMotorRpm defaults to 1000. (It's compared with the speed, as

@@ -89,6 +89,8 @@ Letters may be in either case. Spaces can't be typed in a sum. While you're typi
 
 **Relative motion** can be performed by pressing leader + `R` - for example `XR` will open a dialog asking for an offset for X to go to. Once a relative motion has occurred, it can be repeated by simply pressing `.`
 
+**Time to go** - while a motorised axis is moving to a position (going to one, to a memory slot, a relative move, a fast return, a rapid, or a multi-pass's cut or return), the status line shows roughly how long the move has left, after what the axis is doing, e.g. "Z: returning (1m45s)". It's the distance left at the speed set, so it changes at once if the speed is changed. Speeding up and slowing down (ramping), and a finish on the scale, add a little more. It's only shown for moves with at least 2 seconds left, and not for jogs (they have no end), threading passes (the spindle sets their speed), or X following Z on a taper.
+
 **Zeroing** - press `XZ` or `ZZ` to zero the axis at the current position. The "axis leader" key `\` (backslash) selects both axes, so `\z` will zero out both axes at once, and any axes moved by hand too (the mill's Y and Z; below).
 
 **Setting a position** - press "axis leader" then `S` - for example `ZS` - then enter a value to change what the current position is. With the X axis, you can enter the value as a **diameter value** by also pressing `D` (which ticks the "set as diameter" option) before `ENTER`. This sets the X value to half of the diameter and displays the actual diameter in the status line at the bottom of the screen. Once a diameter has been set, the **surface speed** (Vc, in m/min) is also shown, beside the spindle speed. Both last until X is zeroed, or its position is set again (other than as a diameter).

@@ -3878,6 +3878,18 @@ TEST_CASE("UI: the status line's items move along to make room")
         == std::vector<float> { 20, 390, 550, 750 });
 }
 
+TEST_CASE("UI: a move's time to go, as the status line shows it")
+{
+    REQUIRE(mgo::formatTimeToGo(2.0) == "2s");
+    // (Rounded up)
+    REQUIRE(mgo::formatTimeToGo(44.2) == "45s");
+    REQUIRE(mgo::formatTimeToGo(59.5) == "1m00s");
+    REQUIRE(mgo::formatTimeToGo(105.0) == "1m45s");
+    REQUIRE(mgo::formatTimeToGo(65.0) == "1m05s");
+    REQUIRE(mgo::formatTimeToGo(3599.0) == "59m59s");
+    REQUIRE(mgo::formatTimeToGo(3600.0 + 5 * 60 + 30) == "1h05m");
+}
+
 TEST_CASE("UI: finishing moves on the scale")
 {
     ScaleTestModel t(

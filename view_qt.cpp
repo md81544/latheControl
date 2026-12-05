@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cctype>
+#include <cmath>
 #include <deque>
 #include <optional>
 #include <variant>
@@ -975,6 +976,19 @@ std::vector<float> lineUpItems(const std::vector<std::pair<float, float>>& items
     return positions;
 }
 
+std::string formatTimeToGo(double seconds)
+{
+    // (Rounded up, so it reads "1s", not "0s", until the move ends)
+    const long total = std::lround(std::ceil(seconds));
+    if (total < 60) {
+        return fmt::format("{}s", total);
+    }
+    if (total < 3600) {
+        return fmt::format("{}m{:02}s", total / 60, total % 60);
+    }
+    return fmt::format("{}h{:02}m", total / 3600, (total % 3600) / 60);
+}
+
 float ViewQt::Impl::textWidth(const TextItem& item) const
 {
     QFont font(fontFamily);
@@ -1656,8 +1670,15 @@ void ViewQt::Impl::updateTextFromModel(const Model& model)
     }
 
     generalStatus.text = model.getGeneralStatus();
-    axis1Status.text = fmt::format("{}: {}", model.axisLabel(1), model.axisStatus(1));
-    axis2Status.text = fmt::format("{}: {}", model.axisLabel(2), model.axisStatus(2));
+    // Each with the time a move has left, if it's long enough to be worth
+    // showing, e.g. "Z: returning (1m45s)"
+    for (const int n : { 1, 2 }) {
+        std::string text = fmt::format("{}: {}", model.axisLabel(n), model.axisStatus(n));
+        if (const auto seconds = model.axisSecondsToGo(n); seconds && *seconds >= 2.0) {
+            text += " (" + formatTimeToGo(*seconds) + ")";
+        }
+        (n == 1 ? axis1Status : axis2Status).text = text;
+    }
     if (model.getMode() == Mode::Taper) {
         taperAngle.text = fmt::format("Angle: {}", model.getTaperAngle());
     }

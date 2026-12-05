@@ -76,6 +76,10 @@ private:
 // width, in order; returns each one's x
 std::vector<float> lineUpItems(const std::vector<std::pair<float, float>>& items, float gap);
 
+// How long a move has to go, short enough for the status line: "45s",
+// "1m45s" or "1h05m" (see Model::axisSecondsToGo())
+std::string formatTimeToGo(double seconds);
+
 // While a multi-pass waits for axis 1's scale to settle before a cut (see
 // IMultiPassMachine::cutReady()), the lines of the overlay shown over the
 // display, so it's clear why keys do nothing meanwhile; otherwise empty
