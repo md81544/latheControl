@@ -21,11 +21,16 @@ namespace mgo {
 // to go starts the ticks early; creeping, or stopped to read the figures, the
 // distance keeps them going, so they never slow down while the axis gets
 // closer (as ticks from the time alone would, when the user slows down near
-// the target). Moving away gives no ticks from the time.
+// the target). Moving away gives no ticks at all, so pulling back out (e.g.
+// between cuts down to a depth) is quiet.
 //
 // Once the axis is within the near distance, or has gone past the target, the
-// alert plays once, and that go-to has no more sounds: from there the user
-// reads the figures. A go-to which starts that close has none at all
+// alert plays once, and there are no more sounds: from there the user reads
+// the figures. A go-to stays until it's cancelled (see Model::manualAxisGoTo()),
+// so once the axis is back out beyond REARM_NEAR times the near distance, on
+// the near side, the next approach ticks and alerts again (e.g. each cut down
+// to a depth with a boring head). A go-to which starts within the near
+// distance is silent until then
 class ApproachTicks {
 public:
     using Clock = std::chrono::steady_clock;
@@ -47,6 +52,13 @@ public:
     // The speed is averaged over this long, as the readings arrive in
     // counts, and winding a handle is jerky
     static constexpr std::chrono::milliseconds SPEED_WINDOW { 400 };
+    // Moving away faster than this (mm/s) gives no ticks. (Above a count's
+    // flicker: one of the mill's counts over the window is 0.025 mm/s)
+    static constexpr double MOVING_AWAY_MM_PER_S { 0.1 };
+    // After the alert, the ticks start again once the axis is this many
+    // times the near distance from the target (so the reading flickering
+    // about the near distance doesn't sound the alert again)
+    static constexpr double REARM_NEAR { 2.0 };
 
     // A go-to under way (see Model::manualAxisGoTo())
     struct Approach {
@@ -67,13 +79,18 @@ public:
 
 private:
     void reset();
+    // The speed towards the target (mm/s; negative moving away), over the
+    // window, or nothing until there's most of a window's worth (so a
+    // go-to's first moments don't give a wild one)
+    std::optional<double> speed(double distanceMm, Clock::time_point time) const;
     // The time between ticks now, or nothing if there are none
     std::optional<Clock::duration> interval(double distanceMm, Clock::time_point time) const;
 
     Settings m_settings;
     // The go-to being followed (a new target is a new go-to)
     std::optional<double> m_targetMm;
-    // Its alert has played (or it started too close for one)
+    // The alert has played (or it started too close for one), and the axis
+    // hasn't been back out since (see REARM_NEAR)
     bool m_done { false };
     std::optional<Clock::time_point> m_lastTick;
     struct Sample {

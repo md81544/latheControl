@@ -2825,14 +2825,28 @@ TEST_CASE("UI: memory slots for the manual axes, and going to them by hand", "[t
     REQUIRE(!model.manualAxisGoTo(3)->past);
     controller.tick();
     snapshot(w, "manual-axis-go-to");
-    // Wound part way, then past it, then back to it: once the reading has
-    // settled there, it's done
+    // Wound part way, then past it, then back to it. It stays there, as a
+    // guide (e.g. cut by cut to a depth): wound away and back, it's there
+    // again, until Space cancels it
     windTo(3, 5.0);
     REQUIRE(model.manualAxisGoTo(3)->toGoMm == Approx(-2.0).margin(0.01));
     windTo(3, 2.5);
     REQUIRE(model.manualAxisGoTo(3)->past);
     windTo(3, 3.0);
-    REQUIRE(tickUntil([&] { return !model.manualAxisGoTo(3); }));
+    REQUIRE(model.manualAxisGoTo(3)->there);
+    // (Long enough to settle, which once ended it)
+    for (int i = 0; i < 35; ++i) {
+        controller.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    REQUIRE(model.manualAxis(3)->isSettled());
+    REQUIRE(model.manualAxisGoTo(3)->there);
+    windTo(3, 6.0);
+    REQUIRE(!model.manualAxisGoTo(3)->there);
+    windTo(3, 3.0);
+    REQUIRE(model.manualAxisGoTo(3)->there);
+    press(w, controller, Qt::Key_Space);
+    REQUIRE(!model.manualAxisGoTo(3));
 
     // Z by itself, with its leader then Enter, and Esc cancels it
     press(w, controller, Qt::Key_Z);

@@ -662,10 +662,13 @@ public:
     static constexpr int LAST_MANUAL_AXIS = 4;
     // The manual axis numbered axisNumber, or nullptr if there isn't one
     const ManualAxis* manualAxis(int axisNumber) const;
-    // A manual axis's go-to, while the user winds it there. It ends once the
-    // reading has settled within two counts of the target (as close as the
-    // scale can tell, with the reading flickering by a count), or when
-    // cancelled (Space, Esc, or its origin changing)
+    // A manual axis's go-to, while the user winds it there. It's a guide,
+    // so it doesn't end when the axis gets there: the user may wind back
+    // out and in again (e.g. cut by cut down to a depth, with the ticks each
+    // time). It ends when cancelled (Space, Esc, leaving a mode, or its
+    // origin changing), replaced by another, or the scale's readings are
+    // lost. It's "there" within two counts of the target (as close as the
+    // scale can tell, with the reading flickering by a count)
     struct ManualAxisGoTo {
         double targetMm { 0.0 };
         // The target less where it is now
@@ -941,6 +944,8 @@ private:
     struct ManualGoToTarget {
         double targetMm { 0.0 };
         double direction { 1.0 };
+        // Its arrival has been logged (until it's wound away again)
+        bool arrivalLogged { false };
     };
     std::array<std::optional<ManualGoToTarget>, MANUAL_AXES> m_manualGoTos;
     // While measuring the backlash (see axis1MeasureBacklash())

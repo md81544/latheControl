@@ -1745,7 +1745,8 @@ void ViewQt::Impl::updateTextFromModel(const Model& model)
                     *goTo->clockwise ? "CW" : "CCW");
             }
             if (goTo->there) {
-                line.goTo.text = fmt::format("at {}: settling", value(goTo->targetMm));
+                // (The go-to stays, as a guide, until cancelled)
+                line.goTo.text = fmt::format("at {}", value(goTo->targetMm));
                 line.goTo.colour = GREEN;
             } else if (goTo->past) {
                 line.goTo.text = fmt::format(
@@ -2317,8 +2318,8 @@ void ViewQt::Impl::updateBoltHoleData(const Model& model)
         misc3.text = fmt::format("Press Enter to go to hole {}", index + 1);
     } else {
         // How far each axis is from the hole: X's, once it has stopped (the
-        // status line says where it's going meanwhile), and Y's, once its
-        // go-to has finished (its line shows the distance to wind meanwhile)
+        // status line says where it's going meanwhile), and Y's if it has no
+        // go-to (with one, its line shows the distance to wind)
         const bool xMoving = model.isMotorRunning(1) || model.isMotionSequenceRunning()
             || model.anyFinishingOnScale();
         const double xOff = model.motorPosition(1) - hole.x;
@@ -2340,7 +2341,7 @@ void ViewQt::Impl::updateBoltHoleData(const Model& model)
             } else if (!xThere) {
                 parts.push_back(fmt::format("{} off by {}", x, position(1, xOff)));
             }
-            if (yGoTo) {
+            if (yGoTo && !yThere) {
                 parts.push_back("wind " + y);
             } else if (!yThere) {
                 parts.push_back(

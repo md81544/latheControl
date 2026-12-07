@@ -45,6 +45,9 @@ notes.
   → [Tool library](#tool-library)
 
 #### Mill
+- A manual go-to staying after it arrives: cut by cut down to a depth, the
+  ticks and alert on each approach, quiet pulling back out; bolt holes
+  still wait for Y to settle. → [Ticks nearing a target](#ticks-nearing-a-target)
 - `XB` (re-base by hand), at rest and with a multi-pass paused.
   → [Re-basing an axis by hand](#re-basing-an-axis-by-hand)
 - Re-basing between passes in a run without pauses; the "waiting for X's
@@ -600,6 +603,26 @@ notes.
 - **Tried on the mill (22 Nov 2026):** all working well. The only change:
       the alert was too far out at 0.2 mm, so `SoundTickNearMm`'s default
       is now 0.1 mm
+- **Cut by cut to a depth (7 Dec 2026):** enlarging a blind hole with a
+      boring head on the mill, Z's go-to to the depth ticked on the first
+      cut, but after pulling up for the next cut (before the reading had
+      settled at the depth) the next approaches were silent: the go-to was
+      still under way, but the ticks had finished with it after the alert,
+      and only the reading settling there ended the go-to
+    - **Done (7 Dec 2026), not yet tried on the mill:** a manual axis's go-to
+      is a guide, and no longer ends when it gets there (as the user takes
+      the last 0.1 mm slowly anyway): it stays until cancelled (Space, Esc,
+      leaving a mode), replaced, the axis is zeroed, set or halved, or its
+      readings are lost. Its line says "at 8.00" there. Each arrival is
+      logged once the reading has settled. Bolt hole mode checks Y is at
+      the hole and settled directly, rather than waiting for its go-to to
+      end, and Z's go-to to the depth stays until the next hole (so pecking
+      ticks each time)
+    - The ticks start again once the axis is back out beyond twice the
+      near distance (0.2 mm), on the near side, so the reading flickering
+      about 0.1 mm doesn't sound the alert again. Moving away (faster than
+      0.1 mm/s, over the 400 ms window) gives no ticks at all, so pulling
+      back out is quiet (it ticked within 2 mm before)
 - **Sound files:** WAV only (aplay can't decode FLAC or Ogg), mono, 16-bit,
       48 kHz (PipeWire runs at 48 kHz, so it doesn't resample them), with no
       silence at the start, as that adds to the delay. The user is

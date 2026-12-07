@@ -4338,14 +4338,19 @@ void Model::checkManualAxes()
             goTo.reset();
             continue;
         }
-        if (status->there && axis->isSettled()) {
+        // It stays until cancelled (it's a guide: the user may wind back out
+        // and in again, e.g. cut by cut to a depth), so each arrival is
+        // logged once, when the reading has settled there
+        if (!status->there) {
+            goTo->arrivalLogged = false;
+        } else if (!goTo->arrivalLogged && axis->isSettled()) {
+            goTo->arrivalLogged = true;
             MGOLOG(
                 fmt::format(
                     "{}: at {:.4f} ({:+.4f} mm)",
                     axis->label(),
                     status->targetMm,
                     -status->toGoMm));
-            goTo.reset();
         }
     }
 }
@@ -4973,8 +4978,10 @@ bool Model::boltHoleXThere() const
 
 bool Model::boltHoleYThere() const
 {
+    // (Within two counts of the hole, as for a go-to's "there", once the
+    // reading has settled: Y's go-to doesn't end by itself)
     const ManualAxis* y = manualAxis(3);
-    if (!boltHolesSet() || !y || manualAxisGoTo(3)) {
+    if (!boltHolesSet() || !y || !y->isSettled()) {
         return false;
     }
     const auto position = y->positionMm();

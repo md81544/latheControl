@@ -43,12 +43,20 @@ ApproachTicks::update(const std::optional<Approach>& approach, Clock::time_point
         m_samples.pop_front();
     }
     if (m_done) {
-        return std::nullopt;
+        if (approach->past || distance <= REARM_NEAR * m_settings.nearMm) {
+            return std::nullopt;
+        }
+        // (Back out: the next approach ticks again)
+        m_done = false;
+        m_lastTick.reset();
     }
     if (approach->past || distance <= m_settings.nearMm) {
         m_done = true;
         // (Starting this close, the user is already there)
         return newGoTo ? std::nullopt : std::optional(Sound::Alert);
+    }
+    if (const auto v = speed(distance, time); v && *v < -MOVING_AWAY_MM_PER_S) {
+        return std::nullopt;
     }
     const auto wait = interval(distance, time);
     if (!wait) {
@@ -61,6 +69,16 @@ ApproachTicks::update(const std::optional<Approach>& approach, Clock::time_point
     return Sound::Tick;
 }
 
+std::optional<double> ApproachTicks::speed(double distanceMm, Clock::time_point time) const
+{
+    const Sample& oldest = m_samples.front();
+    const std::chrono::duration<double> span = time - oldest.time;
+    if (span < SPEED_WINDOW / 2) {
+        return std::nullopt;
+    }
+    return (oldest.distanceMm - distanceMm) / span.count();
+}
+
 std::optional<ApproachTicks::Clock::duration>
 ApproachTicks::interval(double distanceMm, Clock::time_point time) const
 {
@@ -70,14 +88,10 @@ ApproachTicks::interval(double distanceMm, Clock::time_point time) const
     if (distanceMm <= m_settings.startMm && m_settings.startMm > 0) {
         fraction = distanceMm / m_settings.startMm;
     }
-    // The speed towards the target, over the window (only once there's most
-    // of a window's worth, so a go-to's first moments don't give a wild one)
-    const Sample& oldest = m_samples.front();
-    const std::chrono::duration<double> span = time - oldest.time;
-    if (span >= SPEED_WINDOW / 2 && m_settings.startSeconds > 0) {
-        const double speed = (oldest.distanceMm - distanceMm) / span.count();
-        if (speed > 0) {
-            const double seconds = distanceMm / speed;
+    const auto v = speed(distanceMm, time);
+    if (v && m_settings.startSeconds > 0) {
+        if (*v > 0) {
+            const double seconds = distanceMm / *v;
             if (seconds <= m_settings.startSeconds) {
                 const double byTime = seconds / m_settings.startSeconds;
                 fraction = fraction ? std::min(*fraction, byTime) : byTime;

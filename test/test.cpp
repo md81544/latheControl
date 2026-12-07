@@ -8709,14 +8709,44 @@ TEST_CASE("Approach ticks: faster nearing a manual axis's target, then the alert
             REQUIRE(gap == 250ms);
         }
     }
-    SECTION("Moving away gives no ticks from the time, and none beyond 2 mm")
+    SECTION("Moving away gives no ticks, once its speed is known")
     {
-        wind(1.5, 1.5, 1.0);
-        const auto events = wind(1.5, 4.0, -2.0);
-        for (const auto& e : events) {
-            REQUIRE(e.sound == Sound::Tick);
-            REQUIRE(e.toGo <= 2.0);
+        // (Stopped at 1.5 mm, it ticks)
+        bool ticked = false;
+        for (int i = 0; i < 10; ++i) {
+            ticked = step(1.5) == Sound::Tick || ticked;
         }
+        REQUIRE(ticked);
+        const auto events = wind(1.5, 1.9, -1.0);
+        for (const auto& e : events) {
+            REQUIRE(e.toGo < 1.6);
+        }
+    }
+    SECTION("Winding back out and in again ticks, and alerts, each time")
+    {
+        // (As when cutting to a depth: the go-to stays meanwhile)
+        for (int cut = 0; cut < 3; ++cut) {
+            const auto in = wind(1.5, 0.0, 1.0);
+            REQUIRE(
+                std::count_if(
+                    in.begin(), in.end(), [](const Event& e) { return e.sound == Sound::Tick; })
+                > 3);
+            REQUIRE(in.back().sound == Sound::Alert);
+            // Pulling back out is quiet
+            REQUIRE(wind(0.0, 1.5, -2.0).empty());
+        }
+    }
+    SECTION("The reading flickering about the near distance doesn't alert again")
+    {
+        REQUIRE(wind(1.0, 0.05, 1.0).back().sound == Sound::Alert);
+        REQUIRE(wind(0.05, 0.18, -0.2).empty());
+        REQUIRE(wind(0.18, 0.05, 0.2).empty());
+    }
+    SECTION("After going past, back out on the near side, it alerts again")
+    {
+        REQUIRE(wind(1.0, -0.1, 1.0).back().sound == Sound::Alert);
+        REQUIRE(wind(-0.1, 1.0, -2.0).empty());
+        REQUIRE(wind(1.0, 0.0, 1.0).back().sound == Sound::Alert);
     }
     SECTION("Going past within one tick still sounds the alert")
     {
@@ -9149,9 +9179,10 @@ TEST_CASE("Model:   bolt holes with a depth: Z's go-to, and n and p wait for Z",
     REQUIRE(model.boltHoleXThere());
     REQUIRE(model.boltHoleYThere());
 
-    // Drilled: n won't move X or Y with Z down
+    // Drilled: Z's go-to stays (a guide, e.g. for pecking), until the next
+    // hole. n won't move X or Y with Z down
     model.fakeMoveManualAxis(4, -5.0);
-    REQUIRE(waitFor([&] { return !model.manualAxisGoTo(4); }));
+    REQUIRE(waitFor([&] { return model.manualAxisGoTo(4) && model.manualAxisGoTo(4)->there; }));
     model.nextBoltHole();
     REQUIRE(model.currentBoltHole() == 0);
     REQUIRE(!model.isMotorRunning(1));
