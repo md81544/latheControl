@@ -90,8 +90,6 @@ notes.
   with a dial gauge. → [The lathe Z scale](#the-lathe-z-scale)
 - Optional: survey the lead screw's error along the table (a slow move end
   to end, the scale's difference every 10 mm). → [An array of axes](#an-array-of-axes)
-- ENA now wired to GPIO 11 (X) and 16 (A), which lc doesn't drive: check
-  that X and A still hold and move as before. → [Enable pins](#enable-pins)
 
 ### User interface
 - Tab only for menu: F1 becomes a small help
@@ -1826,8 +1824,10 @@ notes.
       Wired like that (common cathode), high puts current through the
       driver's opto, which on these drivers disables it, so the motor goes
       slack and can be turned by hand; low, or a pin left as an input with
-      its pull-down, keeps it enabled and holding. Not yet checked on the
-      machine. To check, with lc stopped: jumper ENA+ to the Pi's 3.3V (or
+      its pull-down, keeps it enabled and holding. Tried on the mill
+      (10 Dec 2026): with ENA+ wired to GPIOs lc doesn't drive, X and A
+      hold and move as before. Freeing a motor (driving it high) hasn't
+      been tried. To check that, with lc stopped: jumper ENA+ to the Pi's 3.3V (or
       `pigs w 16 1` with pigpiod running), and the handwheel should turn
       freely. If it only goes partly slack, 3.3V isn't driving the opto
       hard enough, and it needs a transistor or a 5V buffer, not code
