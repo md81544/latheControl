@@ -1927,6 +1927,22 @@ notes.
       fixed 1.8kΩ pull-up to 3.3V on the board, which suits normally-closed
       switches to GND and helps on a long cable. I2C must stay disabled in
       raspi-config (the default)
+    - **First try on the mill (10 Dec 2026), with no switches fitted
+      yet:** shorting GPIO2 to GND by hand, with `LimitSwitchActiveLevel =
+      low` set on the Pi, tripped the stop. With `high` it tripped as soon
+      as lc started, as it should with nothing on the pin: the pull-up
+      makes an open circuit read high, which is how a pressed
+      normally-closed switch (or a broken wire) reads. So a short to GND
+      stands in for a normally-open switch
+    - **Normally open, in parallel (decided 10 Dec 2026):** the user
+      intends the mill's microswitches to be normally open and wired in
+      parallel from GPIO2 to GND, so any one closing pulls the pin low:
+      `LimitSwitchActiveLevel = low`, as tried above. This replaces the
+      plan of normally-closed switches in series, so a broken wire, an
+      unplugged socket or a switch that fails to close won't stop the
+      motors; check the wiring now and then. The pin idles high on the
+      board's 1.8kΩ pull-up, which with the 2ms filter should keep noise
+      on the cable from tripping it
     - **Microswitches, not contact leads (decided 23 Nov 2026, not yet
       wired):** the other idea was one banana socket to the machine's body
       as GND and another to bare leads, insulated from the body, which the
