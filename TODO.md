@@ -90,6 +90,8 @@ notes.
   with a dial gauge. → [The lathe Z scale](#the-lathe-z-scale)
 - Optional: survey the lead screw's error along the table (a slow move end
   to end, the scale's difference every 10 mm). → [An array of axes](#an-array-of-axes)
+- ENA now wired to GPIO 11 (X) and 16 (A), which lc doesn't drive: check
+  that X and A still hold and move as before. → [Enable pins](#enable-pins)
 
 ### User interface
 - Tab only for menu: F1 becomes a small help
@@ -136,8 +138,10 @@ notes.
   → [Rapid speed units](#rapid-speed-units)
 - **Ask before the start-up backlash take-up**, with a take-up direction
   per axis in the config. → [Start-up backlash take-up](#start-up-backlash-take-up)
-- Drive the motors' enable pins; an empty setting means no pin, so a
-  config left at `0` can't drive GPIO0. → [Enable pins](#enable-pins)
+- Enable pins: wired on the mill, but maybe not needed (scale re-basing
+  may make freeing X for its handle unnecessary). If done, an empty setting
+  means no pin, so a config left at `0` can't drive GPIO0.
+  → [Enable pins](#enable-pins)
 - Driver alarms: wire the HSS57's ALM, find its active level, recover by
   toggling ENA then re-basing from the scale; a simulated alarm pin in the
   mock GPIO. → [Driver alarms](#driver-alarms)
@@ -1816,6 +1820,32 @@ notes.
       machine. The Pi drives 3.3V: step and direction work at that level on
       these drivers, so ENA probably will too, but check it with a meter
       once it's driven
+    - **Wired on the mill (10 Dec 2026):** X and A have the same drivers
+      (as far as the user recalls), each with ENA− to GND and ENA+ to its
+      GPIO (11 for X, 16 for A); until then ENA+ had been left floating.
+      Wired like that (common cathode), high puts current through the
+      driver's opto, which on these drivers disables it, so the motor goes
+      slack and can be turned by hand; low, or a pin left as an input with
+      its pull-down, keeps it enabled and holding. Not yet checked on the
+      machine. To check, with lc stopped: jumper ENA+ to the Pi's 3.3V (or
+      `pigs w 16 1` with pigpiod running), and the handwheel should turn
+      freely. If it only goes partly slack, 3.3V isn't driving the opto
+      hard enough, and it needs a transistor or a 5V buffer, not code
+    - **Whether it's needed at all (10 Dec 2026, undecided):** the reason
+      to free a motor is to move the axis by hand. X still has a handle on
+      the far end of its lead screw, but X's scale re-basing may make that
+      unnecessary, so the user isn't convinced enable pins will ever be
+      needed; no code for now. The other use is clearing a driver alarm by
+      toggling ENA (see Driver alarms), which only matters for a
+      closed-loop driver like the lathe's Z
+    - **If it's done, the catches:** while a motor is free, lc's step count
+      no longer matches the axis, so its position must be treated as
+      unknown until re-zeroed or set (X can re-base from its scale; A has
+      no encoder). An open-loop driver re-enabled snaps the motor to its
+      current phase, which can move it by up to about a full step (about
+      0.025° at A's table, 5° per motor rev). And after a hand move, lc
+      doesn't know which side of the backlash the axis is on, so the first
+      move needs to take it up, as after a re-zero
 
 #### Driver alarms
 
