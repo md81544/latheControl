@@ -99,6 +99,19 @@ void AxisScale::update(double motorMm, bool motorRunning, double motorSpeed, Clo
         // (or, if far out, the user is asked)
         const int32_t change = *counts - m_settledCounts;
         if (std::abs(change) < REST_CHANGE_COUNTS) {
+            // A reading which settled still jumping about (after the longest
+            // time), and has stayed put for the settle time since, is steady
+            // after all. Without this it stayed unsteady until the axis
+            // moved: on the mill (Dec 2026), a mismatch answered with Y waited
+            // for it to settle again, and as nothing could move until then,
+            // every key was refused until lc was restarted
+            if (!m_lastSettleSteady && now - m_settledAt >= m_settings.settleTime) {
+                m_lastSettleSteady = true;
+                MGOLOG(
+                    fmt::format(
+                        "{} scale's reading has stayed put since it settled, so is steady now",
+                        m_settings.axisLabel));
+            }
             return;
         }
         checkForMisread(*counts);
@@ -132,6 +145,7 @@ void AxisScale::update(double motorMm, bool motorRunning, double motorSpeed, Clo
         return;
     }
     m_state = State::Settled;
+    m_settledAt = now;
     ++m_settleCount;
     // (Flicker of a count, which can go on for ever on the mill, still counts
     // as steady; jumps don't)

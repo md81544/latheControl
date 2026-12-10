@@ -139,7 +139,8 @@ public:
     int settleCount() const;
     // Whether the reading has settled and is steady: it settled within the
     // settle time, or (after the longest time) had only flickered by a count
-    // for the settle time before that. Not while it's settling again
+    // for the settle time before that, or has only flickered by a count for
+    // the settle time since. Not while it's settling again
     bool isSteady() const;
     // Whether the reading has settled (steady or not) since the motor last
     // moved or the reading last changed at rest: false while it's moving or
@@ -211,6 +212,8 @@ private:
     Clock::time_point m_lastJumpAt;
     // See isSteady()
     bool m_lastSettleSteady { false };
+    // When the reading last settled
+    Clock::time_point m_settledAt;
     // See misreadJumpMm()
     std::optional<double> m_misreadJumpMm;
     // Where the motor was recently (at least the lag's worth), oldest first

@@ -3307,6 +3307,18 @@ void Model::checkScaleAtRest(int axisNumber)
             toDisplayUnits(axisNumber, *stall),
             axisUnitName(axisNumber));
     }
+    // The scale's position was chosen while its reading was jumping about,
+    // and it has since become steady without settling again (see
+    // AxisScale::isSteady()): ask again now, rather than waiting for a settle
+    // which may never come (as nothing can move meanwhile)
+    if (state.mismatchMm && state.askAgain && scale(axisNumber)->isSteady()) {
+        if (const auto difference = scaleDifferenceMm(axisNumber)) {
+            state.mismatchMm = *difference;
+        }
+        state.askAgain = false;
+        ++state.mismatchAsks;
+        return;
+    }
     // Once each time the scale settles
     const int settles = scale(axisNumber)->settleCount();
     if (settles == state.checkedSettles) {

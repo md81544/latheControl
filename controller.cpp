@@ -1674,6 +1674,16 @@ void Controller::processKey(int t)
                         m_model->cancelToolMeasurement();
                         break;
                     }
+                    // While a scale and its motor disagree, every key that
+                    // moves anything is refused until the user says which to
+                    // believe. If that question has gone (e.g. answered with
+                    // Y while the reading was still changing), Esc asks it
+                    // again, so there's always a way out. (Only that: leaving
+                    // a mode would ask a question of its own)
+                    if (m_model->anyScaleMismatch()) {
+                        m_scaleAsksShown = -1;
+                        break;
+                    }
                     exitMode();
                     break;
                 }

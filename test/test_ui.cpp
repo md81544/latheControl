@@ -3670,6 +3670,53 @@ TEST_CASE("UI: the scale's position isn't used until its reading is steady")
     REQUIRE(t.model.motorPosition(1) == Approx(1.3).margin(0.011));
 }
 
+namespace {
+
+// As at the start of the test above: the reading runs away until the longest
+// settle time, then Y is pressed while it's still unsteady
+void answerYWhileUnsteady(ScaleTestModel& t)
+{
+    REQUIRE(t.runUntil([&] { return t.model.scalePositionMm(1).has_value(); }));
+    t.model.goToPosition(1, 1.0);
+    REQUIRE(t.runUntil([&] {
+        const auto d = t.model.scaleDifferenceMm(1);
+        return !t.model.isMotorRunning(1) && d && std::abs(*d) < 0.011;
+    }));
+    double error = 0.0;
+    REQUIRE(t.runUntil([&] {
+        error += 0.5;
+        t.model.fakeScale(1)->setErrorMm(error);
+        return t.model.scaleMismatchMm(1).has_value();
+    }));
+    REQUIRE(!t.model.scaleIsSteady(1));
+    whenDialogShows([](QWidget* dialog) { QTest::keyClick(inputWidget(dialog), Qt::Key_Y); });
+    t.controller.tick();
+    REQUIRE(waitForDialogToClose());
+    REQUIRE(t.model.scaleMismatchMm(1));
+}
+
+} // namespace
+
+TEST_CASE("UI: Esc asks again about a mismatch which is waiting for the reading")
+{
+    ScaleTestModel t({ { "Axis1ScaleWarnMm", "0.2" }, { "Axis1ScaleMaxSettleMs", "1000" } });
+    answerYWhileUnsteady(t);
+    REQUIRE(mgo::keyAllowedInCurrentMode(mgo::key::ESC, t.model));
+    bool shown = false;
+    whenDialogShows([&shown](QWidget* dialog) {
+        shown = true;
+        QTest::keyClick(inputWidget(dialog), Qt::Key_N);
+    });
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    press(w, t.controller, Qt::Key_Escape);
+    t.controller.tick();
+    REQUIRE(waitForDialogToClose());
+    REQUIRE(shown);
+    REQUIRE(!t.model.scaleMismatchMm(1));
+    REQUIRE(t.model.motorPosition(1) == Approx(1.0).margin(0.0001));
+}
+
 TEST_CASE("UI: a scale which jumps at rest is misreading, so only the position can be kept")
 {
     ScaleTestModel t(

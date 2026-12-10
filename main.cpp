@@ -10,6 +10,8 @@
 #include "log.h"
 #include "model.h"
 
+#include <fmt/format.h>
+
 #include <QApplication>
 
 #include <cmath>
@@ -29,10 +31,19 @@ int main(int argc, char* argv[])
         // removes any Qt-specific arguments, such as -platform, from argv)
         QApplication app(argc, argv);
 
-        // A fresh log each session, keeping the last session's (replacing the
-        // one before). Not being able to (e.g. no log yet) doesn't matter
+        // A fresh log each session, keeping the last five sessions' logs:
+        // lc.log.1 is the last one, lc.log.5 the oldest. Keeping only one
+        // wasn't enough: on the mill, lc starts when the power comes on, so a
+        // restart after a problem, and then powering up again, lost the
+        // problem's log (Dec 2026). Not being able to rename one (e.g. no log
+        // yet) doesn't matter
+        constexpr int keptLogs = 5;
         std::error_code ignored;
-        std::filesystem::rename("lc.log", "lc.log.previous", ignored);
+        for (int n = keptLogs - 1; n >= 1; --n) {
+            std::filesystem::rename(
+                fmt::format("lc.log.{}", n), fmt::format("lc.log.{}", n + 1), ignored);
+        }
+        std::filesystem::rename("lc.log", "lc.log.1", ignored);
         INIT_MGOLOG("lc.log");
         MGOLOG("Program started");
 

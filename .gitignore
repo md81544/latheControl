@@ -39,6 +39,7 @@ build/
 tags
 *.log
 *.log.previous
+*.log.[0-9]
 lldb-mi
 .cache/
 # The tool library, which the program writes (see ToolLibraryFile)

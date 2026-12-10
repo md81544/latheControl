@@ -1297,6 +1297,34 @@ TEST_CASE("Scale:   A reading which only flickers is steady once settled; one wh
     REQUIRE(t.axisScale->isSteady());
 }
 
+TEST_CASE("Scale:   A reading which settled jumping about is steady once it stays put")
+{
+    // (On the mill, Dec 2026: a reading settled still jumping about, then
+    // stayed put. It stayed unsteady, and a mismatch answered with Y waited
+    // for it to settle again for ever, as nothing could move meanwhile)
+    AxisScaleTest t;
+    t.rest(0.0, 600);
+    REQUIRE(t.axisScale->isSteady());
+    const int settles = t.axisScale->settleCount();
+    for (int n = 0; n < 40 && t.axisScale->settleCount() == settles; ++n) {
+        *t.counts = 1'005 + 50 * (n % 2);
+        t.update(0.0, false, 100);
+    }
+    REQUIRE(t.axisScale->settleCount() == settles + 1);
+    REQUIRE(!t.axisScale->isSteady());
+    // Then it stays where it settled, flickering by a count: not steady until
+    // it has done that for the settle time, and without settling again
+    const int32_t settled = **t.counts;
+    for (int ms = 0; ms < 400; ms += 50) {
+        *t.counts = settled + (ms / 50) % 2;
+        t.update(0.0, false);
+        REQUIRE(!t.axisScale->isSteady());
+    }
+    t.rest(0.0, 200);
+    REQUIRE(t.axisScale->isSteady());
+    REQUIRE(t.axisScale->settleCount() == settles + 1);
+}
+
 TEST_CASE("Scale:   A jump at rest bigger than the fault limit is a misread")
 {
     AxisScaleTest t(false, 5.0);

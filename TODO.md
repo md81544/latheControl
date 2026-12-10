@@ -81,6 +81,9 @@ notes.
   → [Gear cutting and stepperControl](#gear-cutting-and-steppercontrol)
 - The scale's checks while moving: if they keep holding at 3 mm, bring
   both limits down (to 2, say). → [X stalls near the ends of the table](#x-stalls-near-the-ends-of-the-table)
+- After a mismatch answered with Y while X's reading was jumping, it
+  asks again once the reading has stayed put, and Esc brings the question
+  back; five old logs kept (lc.log.1 to .5). → [Using the mill scales](#using-the-mill-scales)
 - Keep watching for lock-ups on the Pi 4 over longer runs (a serial
   console on GPIO 14/15 if one comes back). → [Using the mill scales](#using-the-mill-scales)
 - Creep at rest (2 counts every few minutes): real, or the scale? Watch
@@ -2583,6 +2586,23 @@ notes.
             once, and only the motor's position can be kept. Not yet tried
             on the machine. (A misread while moving isn't detected. The
             settle after the move would still catch a large difference.)
+          - **Locked up again, another way (Dec 2026, twice on the Pi 4).**
+            After an X mismatch, answered with Enter (Y), every key that
+            moves anything was refused, and "Re-base X" was greyed out; Esc
+            still cleared Z's go-to. Only restarting lc got out. The log was
+            lost: lc starts at power-up, and only one old log was kept. The
+            cause, from the code (and reproduced in a unit test): the
+            reading had settled at the longest settle time while still
+            jumping about, so wasn't steady. Y then waited for it to settle
+            again, but a settled reading only settles again when the axis
+            moves or the reading changes by 2 counts. It had stopped
+            jumping, nothing could move, so it waited for ever, with no
+            dialog. **Fixed:** a reading which settled jumping about, and
+            then stays put (flicker of a count is fine) for the settle time,
+            counts as steady, and a waiting Y asks again as soon as it is.
+            Esc, while a mismatch is waiting, brings the question back, so
+            there's always a way out. lc now keeps five old logs (lc.log.1
+            to lc.log.5). Not yet tried on the machine.
           - **The Pi's hard lock is still unexplained.** Not interference:
             the lathe wasn't running when lc's unresponsiveness turned into
             the hard lock (it happened while lc was idle, during the
