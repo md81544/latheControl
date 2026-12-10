@@ -128,8 +128,8 @@ notes.
   make the axis shown configurable (multi-pass mode does it already).
 
 ### Motion and timing
-- X stalls near the mill table's ends: adjust the gibs; if that doesn't
-  cure it, a lower rapid speed for X.
+- X's stalls on the mill: none since its top speed came down to 650
+  (5 Dec); keep watching, now that the gibs are tighter after the rebuild.
   → [X stalls near the ends of the table](#x-stalls-near-the-ends-of-the-table)
 - Rapids and returns use the maximum rpm as mm/min: fix it, trying it on
   the mill first (A would go five times faster).
@@ -1588,6 +1588,13 @@ notes.
       fixed rpm per step, so it accelerates hardest near full speed); and
       logging the longest gap between steps in each move, to rule out a
       timing hiccup
+    - **No stalls at 650 (reported 10 Dec 2026):** since
+      `Axis1MaxMotorRpm` (and `Axis1SpeedPreset5`) came down from 800 to
+      650 on 5 Dec, the user hasn't seen X stall, which fits a lack of
+      torque at speed. Keep watching: the gibs were snugged up when the
+      table was rebuilt on 10 Dec (see Using the mill scales), which adds
+      friction. If it holds, the "Experimental" can come off the change,
+      and the other ideas above can wait
 
 #### Rapid speed units
 
@@ -2893,6 +2900,18 @@ notes.
       happen before lowering X's rapid speed. The counts per inch (2556)
       stands: the edge finder compared the scale with the block, which the
       lock doesn't affect
+    - **Table rebuilt (10 Dec 2026): X's backlash about 1500 steps.** The
+      X lock screw (a long M4) snapped off flush, and the table had to be
+      mostly rebuilt. X's scale mounting and the stepper's pulley were
+      checked. The gibs were snugged up, and the backlash measured about
+      1500 steps (0.47 mm), nearly double the 820, repeatably. Suspects:
+      the gibs, since more friction winds up the screw, belt and nut
+      before the table moves, which this measurement sees as backlash (as
+      the lock did); and the lead screw's end float, set by how far the
+      handle at the far end is done up against its thrust bearing. To
+      tell them apart: measure at the left, middle and right as before,
+      then ease the gibs a little and measure again. Tight gibs may also
+      bring back the stalls near the ends of the table
     - **Done (14 Nov 2026): watching the scale at rest too.** The user saw
       TouchDRO wander a few tens of microns after X had stopped, while
       lc's re-based position stayed put, as it only re-based once per
