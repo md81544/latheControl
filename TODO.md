@@ -143,8 +143,6 @@ notes.
 - Driver alarms: wire the HSS57's ALM, find its active level, recover by
   toggling ENA then re-basing from the scale; a simulated alarm pin in the
   mock GPIO. → [Driver alarms](#driver-alarms)
-- Limit switches: wire them on the mill (GPIO2) and test at rapid speed,
-  the dialog, and moving off a switch. → [Limit switches](#limit-switches)
 - Something to keep the carriage within set points (switches, or position
   checks in software); a warning when the chuck runs in reverse (now only
   the `n:` label turns red).
@@ -1925,9 +1923,9 @@ notes.
     - Active high by default, for normally-closed switches in series to
       GND: a broken wire or unplugged socket also stops the motors.
     - Needs stepperControl's next release (with `setLimitPin()`).
-    - **To test** on the machine, along with the enable and alarm pins:
-      that a switch stops the motors at rapid speed, the dialog, and moving
-      off the switch after clearing.
+    - **Tested on the mill (13 Dec 2026):** a switch on GPIO2 worked
+      perfectly; even at rapid speed the motors appeared to stop
+      immediately.
     - **Mill wiring (planned 18 Nov 2026, while fitting its Pi 4):** the
       limit switches on GPIO2 (`LimitSwitchPin = 2`,
       `LimitSwitchActiveLevel = high`). GPIO2 is I2C's SDA, so it has a
