@@ -1925,7 +1925,8 @@ notes.
     - Needs stepperControl's next release (with `setLimitPin()`).
     - **Tested on the mill (13 Dec 2026):** a switch on GPIO2 worked
       perfectly; even at rapid speed the motors appeared to stop
-      immediately.
+      immediately. The dialog, and moving off the switch after clearing
+      the stop, worked as expected.
     - **Mill wiring (planned 18 Nov 2026, while fitting its Pi 4):** the
       limit switches on GPIO2 (`LimitSwitchPin = 2`,
       `LimitSwitchActiveLevel = high`). GPIO2 is I2C's SDA, so it has a
