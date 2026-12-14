@@ -96,6 +96,10 @@ public:
     // in the positive direction of the axis ( i.e. outwards on X or Z ). If this is
     // never called then the motor works as if there is no backlash at all.
     void setBacklashCompensation(unsigned int steps, unsigned int currentPosition);
+    // Changes the backlash compensation while running (e.g. once it has been
+    // measured), keeping the slack taken up on whichever side it is now. The
+    // position doesn't change, and nothing moves
+    void resizeBacklashCompensation(unsigned int steps);
     // Optional: the speed (in units/min, as for setSpeed()) at which a move
     // takes up the backlash, e.g. after a reversal. Without it, the take-up
     // steps go at the move's speed, ramping up as usual, so the leadscrew's

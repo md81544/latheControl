@@ -15,6 +15,8 @@
 #include "tapers.h"
 #include "view_qt.h"
 
+#include <fmt/format.h>
+
 #include <QApplication>
 #include <QFile>
 #include <QFontDatabase>
@@ -194,6 +196,11 @@ public:
     {
         const auto it = m_values.find(key);
         return it == m_values.end() ? defaultValue : it->second == "true";
+    }
+
+    void set(const std::string& key, const std::string& value) override
+    {
+        m_values[key] = value;
     }
 
 private:
@@ -638,6 +645,34 @@ TEST_CASE("UI: list picker")
         std::vector<std::string> { "zero", "one", "two", "three", "four" });
     REQUIRE(!rc.cancelled);
     REQUIRE(rc.pickedItem == 2);
+}
+
+TEST_CASE("UI: list picker with text above the list")
+{
+    // (As the backlash measurement's results, above what to do next)
+    TestModel tm;
+    mgo::ViewQt view;
+    view.initialise(tm.model);
+
+    QStringList shown;
+    whenDialogShows([&shown](QWidget* dialog) {
+        for (const auto* label : dialog->findChildren<QLabel*>()) {
+            shown << label->text();
+        }
+        QWidget* input = inputWidget(dialog);
+        QTest::keyClick(input, Qt::Key_Down);
+        QTest::keyClick(input, Qt::Key_Return);
+    });
+    const auto rc = getInput(
+        view,
+        mgo::Input::Type::ListPicker,
+        "X's backlash",
+        { "At 0.00 mm, X's backlash is 0.452 mm, which is 1446 steps." },
+        "",
+        std::vector<std::string> { "Measure at another position", "Finish" });
+    REQUIRE(!rc.cancelled);
+    REQUIRE(rc.pickedItem == 1);
+    REQUIRE(shown.contains("At 0.00 mm, X's backlash is 0.452 mm, which is 1446 steps."));
 }
 
 TEST_CASE("UI: text dialog needs Alt for option hotkeys")
@@ -3039,6 +3074,135 @@ TEST_CASE("UI: measuring the backlash with a (simulated) scale")
     model.stopAllMotors();
     REQUIRE(!model.isMeasuringBacklash());
     REQUIRE(!model.takeBacklashReport());
+}
+
+TEST_CASE("UI: measuring the backlash at two positions, and setting it")
+{
+    // The simulated table's backlash is 0.3mm (300 steps), and the
+    // compensation 0.2mm: so each reversal falls 0.1mm short
+    const auto dir = std::filesystem::temp_directory_path() / "lc_test_backlash_survey";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string path = (dir / "lc.cfg").string();
+    {
+        std::ofstream out(path);
+        out << "# Z's scale\n"
+               "Axis1Scale = serial\n"
+               "Axis1ScaleCountsPerMm = 100\n"
+               "Axis1ScaleSettleMs = 200\n"
+               "# Z's backlash\n"
+               "Axis1BacklashCompensationSteps = 200\n"
+               "Axis1FakeBacklashSteps = 300\n"
+               "Axis1SpeedPreset2 = 600\n";
+    }
+    const auto contents = [](const std::string& file) {
+        std::ifstream in(file);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    };
+    mgo::ConfigReader config(path);
+    mgo::MockGpio gpio { false };
+    mgo::Model model { gpio, config };
+    mgo::Controller controller(&model);
+    const auto runUntil = [&model](const std::function<bool()>& condition, int seconds) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+        while (!condition() && std::chrono::steady_clock::now() < deadline) {
+            model.checkStatus();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return condition();
+    };
+    // Measures where Z is, returning the report
+    const auto measure = [&] {
+        REQUIRE(runUntil([&model] { return model.canMeasureAxis1Backlash(); }, 5));
+        model.axis1MeasureBacklash();
+        std::optional<std::vector<std::string>> report;
+        REQUIRE(runUntil(
+            [&] {
+                if (!report) {
+                    report = model.takeBacklashReport();
+                }
+                return report.has_value();
+            },
+            20));
+        return *report;
+    };
+    const auto stopped = [&model] {
+        return !model.isMotorRunning(1) && !model.isMotionSequenceRunning();
+    };
+    REQUIRE(!model.axis1BacklashSurvey());
+    REQUIRE(model.axis1BacklashCompensationSteps() == 200);
+
+    auto report = measure();
+    REQUIRE(model.axis1BacklashSurvey());
+    REQUIRE(model.axis1BacklashSurvey()->positions().size() == 1);
+    // (Within a count of the scale, 10 steps)
+    REQUIRE(
+        model.axis1BacklashStepsFor(model.axis1BacklashSurvey()->meanMm())
+        == Approx(300).margin(10));
+    INFO(report.front());
+    REQUIRE(report.front().starts_with("At 0.00 mm, Z's backlash is 0.30"));
+    REQUIRE(
+        std::find(
+            report.begin(), report.end(), "Axis1BacklashCompensationSteps is 200 now (0.200 mm).")
+        != report.end());
+
+    // Moved along, and measured again
+    model.axis1GoToStep(-5'000);
+    REQUIRE(runUntil(stopped, 10));
+    const double there = model.motorPosition(1);
+    REQUIRE(std::abs(there) == Approx(5.0));
+    report = measure();
+    REQUIRE(model.axis1BacklashSurvey()->positions().size() == 2);
+    REQUIRE(model.axis1BacklashSurvey()->positions()[1].atMm == Approx(there));
+    REQUIRE(
+        std::find_if(
+            report.begin(),
+            report.end(),
+            [](const std::string& line) { return line.starts_with("Measured at 2 positions"); })
+        != report.end());
+
+    // The warnings for a big change (and none for a small one: this config
+    // has no Axis1ScaleWarnMm or approach)
+    REQUIRE(model.axis1BacklashChangeWarnings(210).empty());
+    REQUIRE(!model.axis1BacklashChangeWarnings(400).empty());
+
+    // Set to the mean: in the file (with a note), and straight away
+    const long steps = model.axis1BacklashStepsFor(model.axis1BacklashSurvey()->meanMm());
+    REQUIRE(!model.finishAxis1BacklashSurvey(steps, "mean"));
+    REQUIRE(!model.axis1BacklashSurvey());
+    REQUIRE(model.axis1BacklashCompensationSteps() == steps);
+    const std::string written = contents(path);
+    INFO(written);
+    const auto has = [](const std::string& text, const std::string& part) {
+        return text.find(part) != std::string::npos;
+    };
+    REQUIRE(has(written, fmt::format("\nAxis1BacklashCompensationSteps = {}\n", steps)));
+    REQUIRE(has(written, "# Z's backlash\n# Axis1BacklashCompensationSteps: "));
+    REQUIRE(has(written, "measured with the scale at 2 positions"));
+    REQUIRE(has(written, "set to the mean\n"));
+    REQUIRE(has(contents(path + ".bak"), "Axis1BacklashCompensationSteps = 200\n"));
+    const std::string history = contents((dir / "backlash_history.csv").string());
+    INFO(history);
+    REQUIRE(history.starts_with("when,config,axis,steps_before,steps_after,choice,"));
+    REQUIRE(has(history, fmt::format(",lc.cfg,Z,200,{},mean,2,", steps)));
+
+    // The motor uses it now: measured again, a reversal no longer falls short
+    model.axis1GoToStep(0);
+    REQUIRE(runUntil(stopped, 10));
+    measure();
+    const auto& last = model.axis1BacklashSurvey()->positions().back().result;
+    REQUIRE(last.compensationMm == Approx(steps * 0.001));
+    REQUIRE(last.positiveShortfallMm == Approx(0.0).margin(0.015));
+    REQUIRE(last.negativeShortfallMm == Approx(0.0).margin(0.015));
+
+    // Left as it is: only the history changes
+    REQUIRE(!model.finishAxis1BacklashSurvey(std::nullopt, ""));
+    REQUIRE(model.axis1BacklashCompensationSteps() == steps);
+    REQUIRE(contents(path) == written);
+    REQUIRE(has(contents((dir / "backlash_history.csv").string()), ",unchanged,1,"));
+    std::filesystem::remove_all(dir);
 }
 
 namespace {

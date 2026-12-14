@@ -17,6 +17,10 @@ notes.
   window with a dialog open. → [Controller on the event loop](#controller-on-the-event-loop)
 - At start-up each axis moves by its backlash, and the first move after
   starting is right. → [Using the mill scales](#using-the-mill-scales)
+- Measuring the backlash at several positions, then setting it from them:
+  written to the config file (one line, with a note, and a .bak) and used
+  at once. Then measure again: the shortfall should be within a count or
+  two. → [Using the mill scales](#using-the-mill-scales)
 - Copying, cutting and pasting memory slots (Ctrl+C/X/V, alone or after an
   axis key), and Ctrl+Z to undo. Check that Ctrl reaches the program on the
   Pis' keyboards (the desktop mustn't take any of them first).
@@ -172,8 +176,8 @@ notes.
   scale destroyed clears the other's callbacks and leaves its own (the
   mock only simulates axis 1's). Needed before the lathe's X scale.
   → [The lathe Z scale](#the-lathe-z-scale)
-- The backlash measurement logs the scale's raw count and says where on
-  the table it measured (for a survey). → [Using the mill scales](#using-the-mill-scales)
+- The backlash measurement logs the scale's raw count (it now says where
+  it measured). → [Using the mill scales](#using-the-mill-scales)
 - Full quadrature decoding for the spindle encoder (only A's rising edges
   are counted now; four times the pulses affects the rpm and angle sums).
 - Zeroing the chuck's angle (an offset in what's shown).
@@ -2911,6 +2915,35 @@ notes.
       tell them apart: measure at the left, middle and right as before,
       then ease the gibs a little and measure again. Tight gibs may also
       bring back the stalls near the ends of the table
+    - **Done (14 Dec 2026), not yet tried on the machine: measuring along
+      the axis, and setting the compensation.** As the backlash changed so
+      much with the rebuild (and work on the lathe will change its Z's), to
+      check it regularly. Each finished measurement is a position in a
+      survey (`BacklashSurvey`, backlash.*): the dialog afterwards offers
+      to measure at another position (the operator moves the axis, then
+      chooses the menu command again), to discard that one if it varied by
+      more than three counts, or to finish. Finishing sets the compensation
+      to the mean of the positions (the default), or the smallest (the
+      conservative choice: where the real backlash is less than the
+      compensation, the table goes further than the motor on a reversal,
+      e.g. into a pocket's wall; where it's more, it falls short, which
+      re-basing and finishing on the scale take care of), or leaves it.
+      Before changing it, a dialog warns of a change of more than half, or
+      if the table could then be further from the motor after a reversal
+      than `Axis1ScaleWarnMm`, or within 0.1 mm of `Axis1ScaleApproachMm`
+      (the margin it was chosen with). The value goes in the config file
+      (`updateConfigFile()`, configreader.*): only its line changes, with a
+      comment above (`# Axis1BacklashCompensationSteps: <date>, measured
+      ...`, replaced by the next change), keeping the old file as .bak and
+      writing the new one alongside and renaming it over (`writeFileSafely()`,
+      safefile.*, which the tool library now shares). And it's used at once:
+      `StepperMotor::resizeBacklashCompensation()` keeps the slack on the
+      side it's taken up, so nothing moves and the position stays right
+      (the measurement ends with it taken up a known way). Every finished
+      survey goes in backlash_history.csv beside the config file. Esc keeps
+      the survey, and "Finish measuring X's backlash" in the menu comes
+      back to it. Measure again afterwards to check: the shortfall each way
+      should be within a count or two
     - **Done (14 Nov 2026): watching the scale at rest too.** The user saw
       TouchDRO wander a few tens of microns after X had stopped, while
       lc's re-based position stayed put, as it only re-based once per

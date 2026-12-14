@@ -1,18 +1,14 @@
 #include "toollibrary.h"
+#include "safefile.h"
 
 #include <fmt/format.h>
 
 #include <algorithm>
-#include <cerrno>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <sstream>
 #include <utility>
-
-#include <fcntl.h>
-#include <unistd.h>
 
 namespace mgo {
 
@@ -295,34 +291,7 @@ std::string writeToolLibrary(
     const std::string& axis1Label,
     const std::string& axis2Label)
 {
-    const std::string temporary = path + ".new";
-    {
-        std::ofstream out(temporary, std::ios::trunc);
-        if (!out) {
-            return fmt::format("Couldn't write {}: {}", temporary, std::strerror(errno));
-        }
-        out << library.toText(axis1Label, axis2Label);
-        out.close();
-        if (!out) {
-            return fmt::format("Couldn't write {}", temporary);
-        }
-    }
-    // (On to the SD card before the rename, so the new name never refers to a
-    // file whose contents haven't been written yet)
-    if (const int fd = ::open(temporary.c_str(), O_RDONLY); fd >= 0) {
-        ::fsync(fd);
-        ::close(fd);
-    }
-    std::error_code ec;
-    if (std::filesystem::exists(path, ec)) {
-        std::filesystem::copy_file(
-            path, path + ".bak", std::filesystem::copy_options::overwrite_existing, ec);
-    }
-    std::filesystem::rename(temporary, path, ec);
-    if (ec) {
-        return fmt::format("Couldn't replace {}: {}", path, ec.message());
-    }
-    return "";
+    return writeFileSafely(path, library.toText(axis1Label, axis2Label));
 }
 
 } // namespace mgo

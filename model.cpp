@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <sstream>
 #include <utility>
@@ -3163,6 +3165,7 @@ void Model::axis1MeasureBacklash()
         return;
     }
     m_backlashPreviousSpeed = motor(1)->getSpeed();
+    m_backlashStartMm = motor(1)->getPosition();
     motor(1)->setSpeed(m_config.readDouble("Axis1SpeedPreset2", 40.0));
     m_backlashMeasurement.emplace(
         motor(1)->getPosition(),
@@ -3212,26 +3215,33 @@ void Model::advanceBacklashMeasurement()
         return;
     }
     const BacklashMeasurement::Result r = m_backlashMeasurement->result();
-    const double perStep = std::abs(motor(1)->getConversionFactor());
-    const long steps = std::lround(r.backlashMm() / perStep);
+    const long steps = axis1BacklashStepsFor(r.backlashMm());
     const double countMm = 1.0 / scale(1)->countsPerMm();
+    std::string at = formatPosition(1, m_backlashStartMm);
+    // (Without the space formatPosition() leaves for a sign)
+    at = fmt::format("{} {}", at.substr(at.find_first_not_of(' ')), axisUnitName(1));
     MGOLOG(
         fmt::format(
-            "{}'s backlash measured: {:.4f} mm ({} steps); shortfall after reversing {:+.4f} mm "
-            "positive, {:+.4f} mm negative, spread {:.4f} mm",
+            "{}'s backlash measured at {}: {:.4f} mm ({} steps); shortfall after reversing "
+            "{:+.4f} mm positive, {:+.4f} mm negative, spread {:.4f} mm",
             label,
+            at,
             r.backlashMm(),
             steps,
             r.positiveShortfallMm,
             r.negativeShortfallMm,
             r.spreadMm));
+    if (!m_backlashSurvey) {
+        m_backlashSurvey.emplace();
+    }
+    m_backlashSurvey->add(m_backlashStartMm, r);
     std::vector<std::string> report {
-        fmt::format("{}'s backlash is {:.3f} mm, which is {} steps.", label, r.backlashMm(), steps),
         fmt::format(
-            "Axis1BacklashCompensationSteps is {} now.",
-            m_config.readLong("Axis1BacklashCompensationSteps", 0)),
-        "To use the new value, change it in the config file.",
-        "",
+            "At {}, {}'s backlash is {:.3f} mm, which is {} steps.",
+            at,
+            label,
+            r.backlashMm(),
+            steps),
         fmt::format(
             "After reversing, {} differed by {:+.3f} mm moving right, and {:+.3f} mm moving left",
             label,
@@ -3242,13 +3252,242 @@ void Model::advanceBacklashMeasurement()
             r.spreadMm,
             countMm),
     };
-    if (r.spreadMm > 3.0 * countMm) {
-        report.push_back("");
-        report.push_back("They varied by more than a few counts, so take this as a rough guide,");
-        report.push_back("and perhaps measure again.");
+    if (isRoughBacklashMeasurement(r)) {
+        report.push_back("They varied by more than a few counts, so take this one as a rough");
+        report.push_back("guide: perhaps discard it, and measure again.");
+    }
+    report.push_back("");
+    for (auto& line : axis1BacklashSurveyLines()) {
+        report.push_back(std::move(line));
     }
     m_backlashReport = std::move(report);
     endBacklashMeasurement("finished");
+}
+
+const std::optional<BacklashSurvey>& Model::axis1BacklashSurvey() const
+{
+    return m_backlashSurvey;
+}
+
+std::vector<std::string> Model::axis1BacklashSurveyLines() const
+{
+    std::vector<std::string> lines;
+    if (m_backlashSurvey && !m_backlashSurvey->empty()) {
+        const auto& survey = *m_backlashSurvey;
+        const std::size_t n = survey.positions().size();
+        if (n == 1) {
+            lines.push_back(
+                fmt::format(
+                    "Measured at 1 position so far: {:.3f} mm ({} steps).",
+                    survey.meanMm(),
+                    axis1BacklashStepsFor(survey.meanMm())));
+        } else {
+            lines.push_back(
+                fmt::format(
+                    "Measured at {} positions: a mean of {:.3f} mm ({} steps),",
+                    n,
+                    survey.meanMm(),
+                    axis1BacklashStepsFor(survey.meanMm())));
+            lines.push_back(
+                fmt::format(
+                    "from {:.3f} mm ({} steps) to {:.3f} mm ({} steps).",
+                    survey.smallestMm(),
+                    axis1BacklashStepsFor(survey.smallestMm()),
+                    survey.largestMm(),
+                    axis1BacklashStepsFor(survey.largestMm())));
+        }
+    }
+    lines.push_back(
+        fmt::format(
+            "Axis1BacklashCompensationSteps is {} now ({:.3f} mm).",
+            axis1BacklashCompensationSteps(),
+            backlashCompensationMm(1)));
+    return lines;
+}
+
+bool Model::isRoughBacklashMeasurement(const BacklashMeasurement::Result& result) const
+{
+    const auto* s = scale(1);
+    return s && result.spreadMm > 3.0 / s->countsPerMm();
+}
+
+void Model::discardLastAxis1BacklashPosition()
+{
+    if (m_backlashSurvey) {
+        m_backlashSurvey->discardLast();
+        MGOLOG(fmt::format("{}'s last backlash measurement discarded", axisLabel(1)));
+    }
+}
+
+long Model::axis1BacklashCompensationSteps() const
+{
+    return static_cast<long>(m_config.readLong("Axis1BacklashCompensationSteps", 0));
+}
+
+long Model::axis1BacklashStepsFor(double mm) const
+{
+    return std::max(0L, std::lround(mm / std::abs(motor(1)->getConversionFactor())));
+}
+
+std::vector<std::string> Model::axis1BacklashChangeWarnings(long steps) const
+{
+    std::vector<std::string> warnings;
+    const std::string label = axisLabel(1);
+    const long current = axis1BacklashCompensationSteps();
+    if (current > 0 && std::abs(steps - current) * 2 > current) {
+        warnings.push_back(
+            fmt::format(
+                "That's a big change from {} steps: check the measurements look right.", current));
+    }
+    if (!m_backlashSurvey || m_backlashSurvey->empty()) {
+        return warnings;
+    }
+    const double newMm = static_cast<double>(steps) * std::abs(motor(1)->getConversionFactor());
+    // Where the backlash is less than the compensation, the table goes
+    // further than the motor on a reversal; where it's more, not as far
+    const double furtherMm = std::max(0.0, newMm - m_backlashSurvey->smallestMm());
+    const double shortMm = std::max(0.0, m_backlashSurvey->largestMm() - newMm);
+    const double approachMm = m_config.readDouble("Axis1ScaleApproachMm", 0.0);
+    // (With the margin Axis1ScaleApproachMm was chosen with: see lc_mill.cfg)
+    if (m_config.readBool("Axis1ScaleFinishMoves", false) && approachMm > 0.0
+        && furtherMm + 0.1 > approachMm) {
+        warnings.push_back(
+            fmt::format(
+                "Where its backlash is smallest, {} could go {:.3f} mm further than the motor",
+                label,
+                furtherMm));
+        warnings.push_back(
+            fmt::format(
+                "on a reversal: within 0.1 mm of Axis1ScaleApproachMm ({}), so a move",
+                approachMm));
+        warnings.push_back("finished on the scale could end past its target. Perhaps raise it.");
+    }
+    const double warnMm = m_config.readDouble("Axis1ScaleWarnMm", 0.0);
+    if (const double apartMm = std::max(furtherMm, shortMm); warnMm > 0.0 && apartMm >= warnMm) {
+        warnings.push_back(
+            fmt::format(
+                "{}'s scale and motor could be {:.3f} mm apart after a reversal, which is more",
+                label,
+                apartMm));
+        warnings.push_back(
+            fmt::format(
+                "than Axis1ScaleWarnMm ({}): that stops everything, and asks which to believe.",
+                warnMm));
+    }
+    return warnings;
+}
+
+namespace {
+
+// Today's date as the config files' notes give it, e.g. "5 Dec 2026"
+std::string todayText()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm local {};
+    localtime_r(&now, &local);
+    char text[32];
+    std::strftime(text, sizeof text, "%d %b %Y", &local);
+    return text[0] == '0' ? text + 1 : text;
+}
+
+std::string nowIsoText()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm local {};
+    localtime_r(&now, &local);
+    char text[32];
+    std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", &local);
+    return text;
+}
+
+} // namespace
+
+std::optional<std::string>
+Model::finishAxis1BacklashSurvey(std::optional<long> steps, std::string_view choice)
+{
+    if (m_backlashMeasurement || motor(1)->isRunning()) {
+        return fmt::format("{} is moving", axisLabel(1));
+    }
+    const std::string key = "Axis1BacklashCompensationSteps";
+    const long before = axis1BacklashCompensationSteps();
+    const std::string file = m_config.fileName();
+    const bool measured = m_backlashSurvey && !m_backlashSurvey->empty();
+    if (steps) {
+        if (!file.empty()) {
+            std::string comment = fmt::format("{}, set to the {}", todayText(), choice);
+            if (measured) {
+                const auto& survey = *m_backlashSurvey;
+                const std::size_t n = survey.positions().size();
+                comment = n == 1
+                    ? fmt::format(
+                          "{}, measured with the scale as {:.3f} mm, set to the {}",
+                          todayText(),
+                          survey.meanMm(),
+                          choice)
+                    : fmt::format(
+                          "{}, measured with the scale at {} positions as {:.3f} to {:.3f} mm "
+                          "(a mean of {:.3f}), set to the {}",
+                          todayText(),
+                          n,
+                          survey.smallestMm(),
+                          survey.largestMm(),
+                          survey.meanMm(),
+                          choice);
+            }
+            if (auto failed = updateConfigFile(file, key, std::to_string(*steps), comment)) {
+                MGOLOG(fmt::format("Couldn't set {} to {}: {}", key, *steps, *failed));
+                return failed;
+            }
+        }
+        m_config.set(key, std::to_string(*steps));
+        motor(1)->resizeBacklashCompensation(static_cast<unsigned int>(*steps));
+        MGOLOG(
+            fmt::format(
+                "{} set to {} (was {}), the {}{}",
+                key,
+                *steps,
+                before,
+                choice,
+                file.empty() ? "" : fmt::format(", and written to {}", file)));
+    } else {
+        MGOLOG(fmt::format("{} left at {}", key, before));
+    }
+    if (measured && !file.empty()) {
+        // (A history to see it change over time. Not worth stopping for if
+        // it can't be written: the log has it all too)
+        const auto history = std::filesystem::path(file).parent_path() / "backlash_history.csv";
+        const bool isNew = !std::filesystem::exists(history);
+        std::ofstream out(history, std::ios::app);
+        if (out) {
+            const auto& survey = *m_backlashSurvey;
+            if (isNew) {
+                out << "when,config,axis,steps_before,steps_after,choice,positions,mean_mm,"
+                       "smallest_mm,largest_mm,each_position_mm_and_backlash_mm\n";
+            }
+            std::string each;
+            for (const auto& p : survey.positions()) {
+                each += fmt::format(
+                    "{}{:.3f}:{:.4f}", each.empty() ? "" : " ", p.atMm, p.result.backlashMm());
+            }
+            out << fmt::format(
+                "{},{},{},{},{},{},{},{:.4f},{:.4f},{:.4f},{}\n",
+                nowIsoText(),
+                std::filesystem::path(file).filename().string(),
+                axisLabel(1),
+                before,
+                steps ? std::to_string(*steps) : "",
+                steps ? std::string(choice) : "unchanged",
+                survey.positions().size(),
+                survey.meanMm(),
+                survey.smallestMm(),
+                survey.largestMm(),
+                each);
+        } else {
+            MGOLOG(fmt::format("Couldn't add to {}", history.string()));
+        }
+    }
+    m_backlashSurvey.reset();
+    return std::nullopt;
 }
 
 void Model::endBacklashMeasurement(const std::string& why)

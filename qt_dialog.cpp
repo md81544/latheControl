@@ -3632,9 +3632,8 @@ QDialog* openInput(
     calc::Context calculator,
     std::function<void(const Input::Return&)> onDone)
 {
-    // As before, these are designed to be called from more specialised
-    // wrappers in the controller, which never supply both
-    assert(additionalText.empty() || !listItems.has_value());
+    // (A list may have text above it, e.g. the backlash measurement's
+    // results above what to do next)
     auto* dlg = new InputDialog(
         parent,
         fontFamily,

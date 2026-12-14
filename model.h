@@ -569,8 +569,37 @@ public:
     // (+1 or -1): away from the chuck, for a lathe's Z
     double axis1BacklashMeasureDistanceMm() const;
     int axis1BacklashMeasureFirstDirection() const;
-    // Once a measurement has finished, its result, to show (once)
+    // Once a measurement has finished, its result, to show (once), with the
+    // survey's so far (see axis1BacklashSurveyLines())
     std::optional<std::vector<std::string>> takeBacklashReport();
+    // Each finished measurement adds a position to the survey (see
+    // BacklashSurvey), until finishAxis1BacklashSurvey(): the operator moves
+    // the axis between them, to measure along it. Nothing until the first
+    const std::optional<BacklashSurvey>& axis1BacklashSurvey() const;
+    // The survey so far, and the compensation set now, to show
+    std::vector<std::string> axis1BacklashSurveyLines() const;
+    // Whether a measurement varied by more than a few of the scale's counts,
+    // so is only a rough guide
+    bool isRoughBacklashMeasurement(const BacklashMeasurement::Result& result) const;
+    // Forgets the last position measured (e.g. it was rough)
+    void discardLastAxis1BacklashPosition();
+    // Axis1BacklashCompensationSteps, and how many steps a backlash of mm is
+    // (rounded, and never less than none)
+    long axis1BacklashCompensationSteps() const;
+    long axis1BacklashStepsFor(double mm) const;
+    // What else setting the compensation to steps would affect, given the
+    // survey: a big change, and the scale settings which allow for how far
+    // the table can be from the motor after a reversal. Nothing if all's well
+    std::vector<std::string> axis1BacklashChangeWarnings(long steps) const;
+    // Ends the survey, adding it to the history (backlash_history.csv, beside
+    // the config file). With steps, sets Axis1BacklashCompensationSteps to it,
+    // in the config file (keeping the old one as .bak, with a comment saying
+    // why: choice, e.g. "mean"), and straight away (the slack stays on the
+    // side it was taken up, so nothing moves). If the file can't be changed,
+    // nothing is, and this says why (and the survey is kept). Not while
+    // anything moves
+    std::optional<std::string>
+    finishAxis1BacklashSurvey(std::optional<long> steps, std::string_view choice);
 
     // An axis's scale against its motor, each time the axis stops and the
     // scale settles. Within Axis1ScaleWarnMm, with Axis1ScaleRebase, the
@@ -954,6 +983,9 @@ private:
     int m_backlashSettleCount { 0 };
     double m_backlashPreviousSpeed { 0.0 };
     std::optional<std::vector<std::string>> m_backlashReport;
+    // Where the measurement started (to record it in the survey)
+    double m_backlashStartMm { 0.0 };
+    std::optional<BacklashSurvey> m_backlashSurvey;
     // Each axis's memory slots (see getMemory()), indexed by its number less
     // one: positions in mm, which for a motorised axis are whole steps
     static constexpr std::size_t MEMORY_SLOTS = 6;

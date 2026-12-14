@@ -30,6 +30,7 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -369,6 +370,48 @@ TEST_CASE("Stepper: Check backlash compensation")
     motor.wait();
     REQUIRE(motor.getCurrentStep() == 1);
     REQUIRE(motor.getCurrentStepWithoutBacklashCompensation() == 1);
+}
+
+TEST_CASE("Stepper: the backlash compensation changed while running")
+{
+    mgo::MockGpio gpio(false);
+    mgo::StepperMotor motor(gpio, 0, 0, 0, 1'000, 1.0, 10'000.0);
+    motor.setRpm(500.0);
+    motor.setBacklashCompensation(10, 0);
+    motor.goToStep(1);
+    motor.wait();
+    REQUIRE(motor.getCurrentStepWithoutBacklashCompensation() == 11);
+
+    // Taken up positively: it stays that way, and nothing moves
+    motor.resizeBacklashCompensation(20);
+    REQUIRE(motor.getCurrentStep() == 1);
+    REQUIRE(motor.getCurrentStepWithoutBacklashCompensation() == 11);
+    // A reversal now takes up the new amount
+    motor.goToStep(0);
+    motor.wait();
+    REQUIRE(motor.getCurrentStep() == 0);
+    REQUIRE(motor.getCurrentStepWithoutBacklashCompensation() == 11 - 21);
+
+    // Taken up negatively: likewise, made smaller
+    motor.resizeBacklashCompensation(5);
+    REQUIRE(motor.getCurrentStep() == 0);
+    motor.goToStep(2);
+    motor.wait();
+    REQUIRE(motor.getCurrentStep() == 2);
+    REQUIRE(motor.getCurrentStepWithoutBacklashCompensation() == -10 + 7);
+
+    // From none, the slack is on the side the last move went (positive here)
+    mgo::StepperMotor none(gpio, 1, 0, 0, 1'000, 1.0, 10'000.0);
+    none.setRpm(500.0);
+    none.goToStep(3);
+    none.wait();
+    none.resizeBacklashCompensation(10);
+    none.goToStep(4);
+    none.wait();
+    REQUIRE(none.getCurrentStepWithoutBacklashCompensation() == 4);
+    none.goToStep(3);
+    none.wait();
+    REQUIRE(none.getCurrentStepWithoutBacklashCompensation() == 4 - 11);
 }
 
 TEST_CASE("Stepper: Check motor speed ramping")
@@ -1499,6 +1542,152 @@ TEST_CASE("Backlash: too much compensation, measured to the left first")
     REQUIRE(r.backlashMm() == Approx(0.4 + (r.positiveShortfallMm + r.negativeShortfallMm) / 2.0));
 }
 
+TEST_CASE("Backlash: a survey along the axis")
+{
+    mgo::BacklashSurvey survey;
+    REQUIRE(survey.empty());
+    // Each measured with 0.4 of compensation: the backlash is that plus the
+    // shortfall
+    const auto measured = [](double shortfall) {
+        mgo::BacklashMeasurement::Result r;
+        r.compensationMm = 0.4;
+        r.positiveShortfallMm = shortfall;
+        r.negativeShortfallMm = shortfall;
+        return r;
+    };
+    survey.add(-50.0, measured(-0.09)); // 0.31
+    REQUIRE(survey.meanMm() == Approx(0.31));
+    REQUIRE(survey.smallestMm() == Approx(0.31));
+    REQUIRE(survey.largestMm() == Approx(0.31));
+    survey.add(0.0, measured(0.05)); // 0.45
+    survey.add(50.0, measured(0.0)); // 0.40
+    REQUIRE(!survey.empty());
+    REQUIRE(survey.positions().size() == 3);
+    REQUIRE(survey.positions()[1].atMm == Approx(0.0));
+    REQUIRE(survey.positions()[1].result.backlashMm() == Approx(0.45));
+    REQUIRE(survey.meanMm() == Approx((0.31 + 0.45 + 0.40) / 3.0));
+    REQUIRE(survey.smallestMm() == Approx(0.31));
+    REQUIRE(survey.largestMm() == Approx(0.45));
+    survey.discardLast();
+    REQUIRE(survey.positions().size() == 2);
+    REQUIRE(survey.meanMm() == Approx(0.38));
+    survey.discardLast();
+    survey.discardLast();
+    REQUIRE(survey.empty());
+    survey.discardLast(); // (nothing to discard)
+    REQUIRE(survey.empty());
+}
+
+TEST_CASE("Config: changing a value leaves the rest of the file as it was")
+{
+    const std::string text = "# A note about X\n"
+                             "Axis1StepsPerRev = 4000\n"
+                             "#Axis1BacklashCompensationSteps = 1\n"
+                             "  axis1backlashcompensationsteps   =   820\n"
+                             "Axis1BacklashTakeUpSpeed = 100\n";
+    const std::string key = "Axis1BacklashCompensationSteps";
+    std::string error;
+
+    // (Matched as the reader matches it: case ignored, and not commented out)
+    auto changed = mgo::replaceConfigValue(text, key, "1446", "", error);
+    REQUIRE(changed);
+    REQUIRE(
+        *changed
+        == "# A note about X\n"
+           "Axis1StepsPerRev = 4000\n"
+           "#Axis1BacklashCompensationSteps = 1\n"
+           "  axis1backlashcompensationsteps   =   1446\n"
+           "Axis1BacklashTakeUpSpeed = 100\n");
+
+    // A comment goes above it, and a later change replaces it
+    changed = mgo::replaceConfigValue(text, key, "1446", "14 Dec 2026, measured", error);
+    REQUIRE(changed);
+    REQUIRE(
+        *changed
+        == "# A note about X\n"
+           "Axis1StepsPerRev = 4000\n"
+           "#Axis1BacklashCompensationSteps = 1\n"
+           "# Axis1BacklashCompensationSteps: 14 Dec 2026, measured\n"
+           "  axis1backlashcompensationsteps   =   1446\n"
+           "Axis1BacklashTakeUpSpeed = 100\n");
+    changed = mgo::replaceConfigValue(*changed, key, "1300", "15 Dec 2026, again", error);
+    REQUIRE(changed);
+    REQUIRE(
+        *changed
+        == "# A note about X\n"
+           "Axis1StepsPerRev = 4000\n"
+           "#Axis1BacklashCompensationSteps = 1\n"
+           "# Axis1BacklashCompensationSteps: 15 Dec 2026, again\n"
+           "  axis1backlashcompensationsteps   =   1300\n"
+           "Axis1BacklashTakeUpSpeed = 100\n");
+
+    // Windows line endings, no spaces, and no ending on the last line
+    changed = mgo::replaceConfigValue("A=1\r\nB=2", "b", "3", "note", error);
+    REQUIRE(changed);
+    REQUIRE(*changed == "A=1\r\n# b: note\nB=3");
+    changed = mgo::replaceConfigValue("A=1\r\nB=2\r\n", "B", "3", "note", error);
+    REQUIRE(changed);
+    REQUIRE(*changed == "A=1\r\n# B: note\r\nB=3\r\n");
+    // An empty value
+    changed = mgo::replaceConfigValue("A =\n", "A", "5", "", error);
+    REQUIRE(changed);
+    REQUIRE(*changed == "A = 5\n");
+
+    // Not set, or set twice: nothing is changed
+    REQUIRE(
+        !mgo::replaceConfigValue("# Axis1BacklashCompensationSteps = 1\n", key, "2", "", error));
+    REQUIRE(error == "Axis1BacklashCompensationSteps isn't set in it");
+    REQUIRE(!mgo::replaceConfigValue("A = 1\nB = 2\na = 3\n", "A", "4", "", error));
+    REQUIRE(error == "A is set more than once");
+}
+
+TEST_CASE("Config: a value changed in the file, and for the rest of the run")
+{
+    const auto dir = std::filesystem::temp_directory_path() / "lc_test_config_update";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string path = (dir / "lc.cfg").string();
+    const std::string original = "# The lathe\nAxis1BacklashCompensationSteps = 500\nOther = x\n";
+    {
+        std::ofstream out(path);
+        out << original;
+    }
+    const auto contents = [](const std::string& file) {
+        std::ifstream in(file);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    };
+    mgo::ConfigReader config(path);
+    REQUIRE(config.fileName() == path);
+    REQUIRE(config.readLong("Axis1BacklashCompensationSteps", 0) == 500);
+
+    REQUIRE(!mgo::updateConfigFile(path, "Axis1BacklashCompensationSteps", "620", "measured"));
+    REQUIRE(
+        contents(path)
+        == "# The lathe\n# Axis1BacklashCompensationSteps: measured\n"
+           "Axis1BacklashCompensationSteps = 620\nOther = x\n");
+    REQUIRE(contents(path + ".bak") == original);
+    REQUIRE(!std::filesystem::exists(path + ".new"));
+    REQUIRE(mgo::ConfigReader(path).readLong("Axis1BacklashCompensationSteps", 0) == 620);
+    // (The reader already open still has the old value, cached, until set)
+    REQUIRE(config.readLong("Axis1BacklashCompensationSteps", 0) == 500);
+    config.set("Axis1BacklashCompensationSteps", "620");
+    REQUIRE(config.readLong("Axis1BacklashCompensationSteps", 0) == 620);
+    REQUIRE(config.readLong("axis1backlashcompensationsteps", 0) == 620);
+    REQUIRE(config.read("Other") == "x");
+
+    // A key it doesn't set: the file is left alone
+    const auto failed = mgo::updateConfigFile(path, "Missing", "1", "");
+    REQUIRE(failed);
+    REQUIRE(failed->find("Missing isn't set in it") != std::string::npos);
+    REQUIRE(contents(path).find("= 620") != std::string::npos);
+    REQUIRE(contents(path + ".bak") == original);
+    // Nor a file that isn't there
+    REQUIRE(mgo::updateConfigFile((dir / "none.cfg").string(), "A", "1", ""));
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("Scale:   A simulated table with backlash takes up its slack before moving")
 {
     std::atomic<double> position { 0.0 };
@@ -1757,6 +1946,11 @@ public:
     {
         const auto it = m_values.find(key);
         return it == m_values.end() ? defaultValue : it->second == "true";
+    }
+
+    void set(const std::string& key, const std::string& value) override
+    {
+        m_values[key] = value;
     }
 
 private:

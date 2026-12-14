@@ -496,6 +496,22 @@ void StepperMotor::setBacklashCompensation(unsigned int compensation, unsigned i
     }
 }
 
+void StepperMotor::resizeBacklashCompensation(unsigned int steps)
+{
+    std::lock_guard lock(m_mtx);
+    if (m_backlashSize == 0) {
+        // (There was none: the slack is on the side the last move went)
+        m_backlashPosition = m_direction == Direction::forward ? steps : 0;
+    } else if (m_backlashPosition == m_backlashSize) {
+        // Taken up moving positively
+        m_backlashPosition = steps;
+    } else {
+        // Taken up moving negatively (0), or part way: nearer that side
+        m_backlashPosition = std::min(m_backlashPosition, steps);
+    }
+    m_backlashSize = steps;
+}
+
 void StepperMotor::setBacklashTakeUpSpeed(double speed)
 {
     const double rpm

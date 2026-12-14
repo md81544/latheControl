@@ -232,6 +232,7 @@ bool menuOnly(int k)
         case key::gearCuttingMode:
         case key::boltHoleMode:
         case key::measureAxis1Backlash:
+        case key::finishAxis1Backlash:
         case key::toggleAxis1FinishOnScale:
         case key::toggleAxis2FinishOnScale:
         case key::threadingPasses:
@@ -943,6 +944,16 @@ std::vector<Command> buildCommands(
             AXIS1,
             [](const Model& m) { return m.canMeasureAxis1Backlash(); },
             'b');
+        b.add(
+            c,
+            fmt::format("Finish measuring {}'s backlash", a1),
+            key::finishAxis1Backlash,
+            AXIS1,
+            [](const Model& m) {
+                return m.axis1BacklashSurvey() && !m.axis1BacklashSurvey()->empty()
+                    && !m.isMeasuringBacklash();
+            },
+            'n');
     }
     // (Only with a scale on axis 2)
     if (config.read("Axis2Scale", "none") != "none") {

@@ -75,6 +75,8 @@ add_library(shared_with_test OBJECT
 	threadpitches.cpp
 	toollibrary.cpp
 	cpuaffinity.cpp
+	configreader.cpp
+	safefile.cpp
 )
 target_link_libraries(shared_with_test PUBLIC
 	lc_options
@@ -96,7 +98,6 @@ add_executable(${APP_NAME}
 	boltholediagram.cpp
 	controller.cpp
 	main.cpp
-	configreader.cpp
 )
 target_link_libraries(${APP_NAME} PRIVATE
 	shared_with_test
