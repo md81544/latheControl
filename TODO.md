@@ -140,9 +140,6 @@ notes.
   → [Rapid speed units](#rapid-speed-units)
 - **Ask before the start-up backlash take-up**, with a take-up direction
   per axis in the config. → [Start-up backlash take-up](#start-up-backlash-take-up)
-- **Try freeing X on the mill** (`X F6`): check 3.3V frees the motor, the
-  read-out follows the handle, and holding again leaves the table where
-  it was. → [Enable pins](#enable-pins)
 - Driver alarms: wire the HSS57's ALM, find its active level, recover by
   toggling ENA then re-basing from the scale; a simulated alarm pin in the
   mock GPIO. → [Driver alarms](#driver-alarms)
@@ -1809,7 +1806,8 @@ notes.
 #### Enable pins
 
 - Support the enable pin for each motor
-    - **Done (14 Dec 2026), not yet tried on the machine:** freeing an axis
+    - **Done (14 Dec 2026), and tried on the mill the same day, where it
+      all worked:** freeing an axis
       to turn it by hand (its leader then F6, or the menu's System
       category; see README.md). The use found for it: with a dial
       indicator on the work, it's far easier to wind X's handle than to
@@ -1826,7 +1824,7 @@ notes.
       empty, and lc_mill.cfg's are 11 (X) and 16 (A, driven to hold only,
       as it has no scale). `Axis1GpioEnablePinFreeLevel` (high by default)
       is the level which frees it
-    - **To try on the mill:** (1) with lc running, A and X hold as before
+    - **Tried on the mill (14 Dec 2026), all as below:** (1) with lc running, A and X hold as before
       (the pins are now driven low, rather than left as inputs). (2) `X F6`:
       X's handwheel should turn freely; if it's only partly slack, 3.3V
       isn't driving the opto hard enough (a transistor or 5V buffer, not
