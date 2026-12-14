@@ -19,6 +19,7 @@ enum class PinState {
 class IGpio {
 public:
     // Support for stepper motors:
+    // enablePin is -1 if the motor has none (then setEnablePin() does nothing)
     virtual int addMotor(int stepPin, int reversePin, int enablePin) = 0;
     virtual void setStepPin(int motor, PinState) = 0;
     virtual void setReversePin(int motor, PinState) = 0;

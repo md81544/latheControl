@@ -1486,8 +1486,11 @@ void ViewQt::updateDisplay(const Model& model)
                 line.label.colour
                     = model.getKeyMode() == axisKeyMode(line.axisNumber) ? RED : QColor(0, 192, 0);
             } else {
-                line.label.colour
-                    = model.isAxisLocked(line.axisNumber) ? QColor(90, 90, 90) : QColor(0, 192, 0);
+                // (Grey while locked; orange while freed, or its position
+                // unknown after being freed: see Model::axisHold())
+                line.label.colour = model.isAxisFree(line.axisNumber) ? QColor(255, 140, 0)
+                    : model.isAxisLocked(line.axisNumber)             ? QColor(90, 90, 90)
+                                                                      : QColor(0, 192, 0);
             }
             draw(line.label);
             draw(line.position);

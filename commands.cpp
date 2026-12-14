@@ -532,8 +532,11 @@ std::vector<Command> buildCommands(
         return fmt::format("{} {}/min", mmPerMin, axisUnits);
     };
 
-    const auto axis1Free = [](const Model& m) { return !m.isAxisLocked(1); };
-    const auto axis2Free = [](const Model& m) { return !m.isAxisLocked(2); };
+    // (Neither locked nor freed: see Model::axisHold())
+    const auto axis1Free
+        = [](const Model& m) { return !m.isAxisLocked(1) && m.axisHold(1) == Model::AxisHold::Held; };
+    const auto axis2Free
+        = [](const Model& m) { return !m.isAxisLocked(2) && m.axisHold(2) == Model::AxisHold::Held; };
     // Axis 1's speed is driven by the spindle when threading
     const auto axis1SpeedAdjustable = [](const Model& m) { return m.getMode() != Mode::Threading; };
     const auto speedPresetsAllowed = [](const Model& m) { return m.getMode() != Mode::Threading; };
@@ -926,6 +929,36 @@ std::vector<Command> buildCommands(
         NONE,
         [](const Model& m) { return m.limitSwitchTripped(); },
         'l');
+    // Freeing an axis to turn it by hand (only with an enable pin and a
+    // scale: see Model::axisHold()). The same key holds it again
+    const auto freeable = [&config](int n) {
+        return !config.read(fmt::format("Axis{}GpioEnablePin", n), "").empty()
+            && config.read(fmt::format("Axis{}Scale", n), "none") != "none";
+    };
+    const auto canToggleFree = [](int n) {
+        return [n](const Model& m) {
+            return m.axisHold(n) == Model::AxisHold::Free
+                || (m.canFreeAxis(n) && m.freeAxisRefusal(n).empty());
+        };
+    };
+    if (freeable(1)) {
+        b.add(
+            c,
+            fmt::format("Free {} to turn, or hold it", a1),
+            key::a1_F6,
+            AXIS1,
+            canToggleFree(1),
+            'h');
+    }
+    if (freeable(2)) {
+        b.add(
+            c,
+            fmt::format("Free {} to turn, or hold it", a2),
+            key::a2_F6,
+            AXIS2,
+            canToggleFree(2),
+            'j');
+    }
     // (Only with a scale on axis 1)
     if (config.read("Axis1Scale", "none") != "none") {
         // (Worded, and toggled, as threading's auto-retract is)

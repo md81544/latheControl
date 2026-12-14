@@ -94,6 +94,10 @@ public:
 
     void setEnablePin(int motor, PinState state) override
     {
+        if (motor >= 0 && motor < static_cast<int>(m_enablePinStates.size())) {
+            m_enablePinStates[motor] = state;
+            ++m_enablePinWrites[motor];
+        }
         if (state == PinState::high) {
             print() << "Setting enable pin HIGH for motor " << motor << "\n";
         } else {
@@ -130,6 +134,17 @@ public:
         if (pin >= 0 && pin < static_cast<int>(m_inputPinHigh.size())) {
             m_inputPinHigh[pin] = state == PinState::high;
         }
+    }
+
+    // Mock-only: the level last written to a motor's enable pin, and how many
+    // times it has been written (0 if never)
+    PinState enablePinState(int motor) const
+    {
+        return m_enablePinStates.at(motor);
+    }
+    int enablePinWrites(int motor) const
+    {
+        return m_enablePinWrites.at(motor);
     }
 
     // Changes the delay between the simulated rotary encoder's pulses (i.e.
@@ -347,6 +362,10 @@ public:
 private:
     // Simulated input pin levels (atomic, as read from motor threads)
     std::array<std::atomic<bool>, 64> m_inputPinHigh;
+    // See enablePinState() (written from the UI thread only)
+    std::array<PinState, 8> m_enablePinStates { PinState::low, PinState::low, PinState::low,
+        PinState::low, PinState::low, PinState::low, PinState::low, PinState::low };
+    std::array<int, 8> m_enablePinWrites {};
     std::atomic<bool> m_terminateRotary { false };
     std::atomic<bool> m_terminateScale { false };
     std::atomic<double> m_targetPosition { 0.0 };

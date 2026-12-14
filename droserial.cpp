@@ -220,6 +220,11 @@ void FakeDroScale::setErrorMm(double mm)
     m_errorMm = mm;
 }
 
+void FakeDroScale::turnByHand(double mm)
+{
+    m_handMm = m_handMm + mm;
+}
+
 double FakeDroScale::tableMm() const
 {
     return follow() + m_errorMm;
@@ -228,7 +233,9 @@ double FakeDroScale::tableMm() const
 double FakeDroScale::follow() const
 {
     std::lock_guard lock(m_followMutex);
-    const double motor = m_position();
+    // (Where the lead screw has turned to: the motor's steps, and any turns
+    // by hand)
+    const double motor = m_position() + m_handMm;
     // The table is within the slack of the motor: pushed along once the
     // motor has taken it up
     const double low = std::min(motor, motor + m_slackMm);

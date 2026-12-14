@@ -125,6 +125,11 @@ public:
     // move, and the scale stays lined up as it is
     void motorRebased(double motorMm);
 
+    // The axis's motor has been freed, so its table is turned by hand: a
+    // change at rest is the table moving, not a misread, however big, and
+    // isn't logged (each settle still is). Until setFree(false)
+    void setFree(bool free);
+
     // Whether there's a recent reading from the scale
     bool hasReading() const;
     // Whether the scale has been lined up with the motor (until then, there's
@@ -184,6 +189,8 @@ private:
     Settings m_settings;
     State m_state { State::Moving };
     bool m_aligned { false };
+    // See setFree()
+    bool m_free { false };
     // Added to the raw reading to give the motor's frame
     double m_offsetMm { 0.0 };
     // Where the motor was when it started its last move (if seen)

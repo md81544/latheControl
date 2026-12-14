@@ -4690,3 +4690,148 @@ TEST_CASE("UI: bolt holes with a depth on Z")
     snapshot(w, "bolt_holes_depth_mode");
     press(w, controller, Qt::Key_Space);
 }
+
+namespace {
+
+// Axis 1 with an enable pin (and a scale, as ScaleTestModel gives it), and
+// backlash, which the simulated table has too
+std::map<std::string, std::string> freeable(std::map<std::string, std::string> extra = {})
+{
+    extra.insert(
+        { { "Axis1GpioEnablePin", "11" },
+          { "Axis1BacklashCompensationSteps", "100" },
+          { "Axis1ScaleRebase", "true" },
+          { "Axis1ScaleWarnMm", "0.2" } });
+    return extra;
+}
+
+} // namespace
+
+TEST_CASE("UI: freeing axis 1 to turn it by hand, and holding it again (Z then F6)")
+{
+    ScaleTestModel t(freeable());
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    REQUIRE(t.model.canFreeAxis(1));
+    // Held from the start: the pin is driven, low (ENA's opto off)
+    REQUIRE(t.gpio.enablePinWrites(0) > 0);
+    REQUIRE(t.gpio.enablePinState(0) == mgo::PinState::low);
+    REQUIRE(t.runUntil([&] { return t.model.scaleIsSteady(1); }));
+    t.model.goToPosition(1, 1.0);
+    REQUIRE(t.runUntil([&] {
+        const auto d = t.model.scaleDifferenceMm(1);
+        return !t.model.isMotorRunning(1) && d && std::abs(*d) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    REQUIRE(std::ranges::any_of(mgo::buildCommands(t.config), [](const auto& c) {
+        return c.key == mgo::key::a1_F6;
+    }));
+
+    press(w, t.controller, Qt::Key_Z);
+    press(w, t.controller, Qt::Key_F6);
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Free);
+    REQUIRE(t.gpio.enablePinState(0) == mgo::PinState::high);
+    REQUIRE(t.model.axisStatus(1) == "FREE: turn by hand");
+    // Nothing may move it meanwhile
+    t.model.goToPosition(1, 2.0);
+    REQUIRE(!t.model.isMotorRunning(1));
+    REQUIRE(t.model.getWarning() == "Z is free: hold it again first");
+
+    // Its position follows the handle, the way the last move went (so no
+    // slack to take up first)...
+    t.model.fakeTurnByHand(1, 2.5);
+    REQUIRE(t.runUntil([&] { return std::abs(t.model.motorPosition(1) - 3.5) < 0.011; }));
+    // ...and back, taking up the slack (0.1 mm) first
+    t.model.fakeTurnByHand(1, -0.5);
+    REQUIRE(t.runUntil([&] {
+        return std::abs(t.model.motorPosition(1) - 3.1) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    // (A hand move is neither a misread nor a mismatch)
+    REQUIRE(!t.model.anyScaleMismatch());
+    REQUIRE(!t.model.scaleMisreadJumpMm(1));
+
+    // Held again: the backlash is taken up the other way to the handle's
+    // last turn, so the table hardly moves (a step), and the position is the
+    // scale's. (The simulated table's position is its own, not the scale's)
+    const double tableBefore = t.model.fakeScale(1)->tableMm();
+    press(w, t.controller, Qt::Key_Z);
+    press(w, t.controller, Qt::Key_F6);
+    REQUIRE(t.gpio.enablePinState(0) == mgo::PinState::low);
+    REQUIRE(t.runUntil([&] { return t.model.axisHold(1) == mgo::Model::AxisHold::Held; }));
+    REQUIRE(t.model.fakeScale(1)->tableMm() == Approx(tableBefore).margin(0.002));
+    REQUIRE(t.model.motorPosition(1) == Approx(3.1).margin(0.011));
+    REQUIRE(t.model.getFaultMessage().empty());
+    // And it moves as before: the slack was taken up on the side the motor
+    // thinks, so the table goes as far as the motor says
+    const double tableHeld = t.model.fakeScale(1)->tableMm();
+    const double motorHeld = t.model.motorPosition(1);
+    t.model.goToPosition(1, 2.0);
+    REQUIRE(t.runUntil([&] { return !t.model.isMotorRunning(1) && t.model.scaleIsSteady(1); }));
+    REQUIRE(t.model.fakeScale(1)->tableMm() - tableHeld == Approx(2.0 - motorHeld).margin(0.002));
+    REQUIRE(!t.model.anyScaleMismatch());
+}
+
+TEST_CASE("UI: an axis zeroed while free is held again from its new zero")
+{
+    ScaleTestModel t(freeable());
+    REQUIRE(t.runUntil([&] { return t.model.scaleIsSteady(1); }));
+    t.model.toggleAxisFree(1);
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Free);
+    // (The first turn takes up the slack, 0.1 mm, left the other way at
+    // start-up)
+    t.model.fakeTurnByHand(1, 4.0);
+    REQUIRE(t.runUntil([&] {
+        return std::abs(t.model.motorPosition(1) - 3.9) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    t.model.zero(1);
+    REQUIRE(t.model.motorPosition(1) == Approx(0.0));
+    t.model.fakeTurnByHand(1, 1.0);
+    REQUIRE(t.runUntil([&] {
+        return std::abs(t.model.motorPosition(1) - 1.0) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    t.model.toggleAxisFree(1);
+    REQUIRE(t.runUntil([&] { return t.model.axisHold(1) == mgo::Model::AxisHold::Held; }));
+    REQUIRE(t.model.motorPosition(1) == Approx(1.0).margin(0.011));
+}
+
+TEST_CASE("UI: a re-hold which is stopped leaves the position unknown until re-based")
+{
+    ScaleTestModel t(freeable());
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    REQUIRE(t.runUntil([&] { return t.model.scaleIsSteady(1); }));
+    t.model.toggleAxisFree(1);
+    // (Taking up the slack first, as above)
+    t.model.fakeTurnByHand(1, 1.1);
+    REQUIRE(t.runUntil([&] {
+        return std::abs(t.model.motorPosition(1) - 1.0) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    t.model.toggleAxisFree(1);
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Reholding);
+    t.model.stopAllMotors();
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::PositionUnknown);
+    REQUIRE(t.model.getFaultMessage().find("Z POSITION UNKNOWN") != std::string::npos);
+    t.model.goToPosition(1, 2.0);
+    REQUIRE(!t.model.isMotorRunning(1));
+    REQUIRE(t.model.getWarning().find("unknown") != std::string::npos);
+    // Re-basing it by hand finds it again
+    REQUIRE(t.runUntil([&] { return t.model.canRebaseFromScale(1); }));
+    press(w, t.controller, Qt::Key_Z);
+    press(w, t.controller, Qt::Key_B);
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Held);
+    REQUIRE(t.model.getFaultMessage().empty());
+    REQUIRE(t.model.motorPosition(1) == Approx(1.0).margin(0.011));
+}
+
+TEST_CASE("UI: an axis can't be freed without an enable pin, and 0 isn't one")
+{
+    for (const std::string pin : { "", "0" }) {
+        ScaleTestModel t({ { "Axis1GpioEnablePin", pin } });
+        REQUIRE(!t.model.canFreeAxis(1));
+        // (GPIO0 is never driven)
+        REQUIRE(t.gpio.enablePinWrites(0) == 0);
+        REQUIRE(t.runUntil([&] { return t.model.scaleIsSteady(1); }));
+        t.model.toggleAxisFree(1);
+        REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Held);
+        REQUIRE(t.model.getWarning() == "Z has no enable pin (Axis1GpioEnablePin)");
+    }
+}

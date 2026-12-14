@@ -741,6 +741,44 @@ public:
     void unlockAxis(int axisNumber);
     bool isAxisLocked(int axisNumber) const;
 
+    // Freeing a motorised axis (its leader, then F6, or the menu's System
+    // category), e.g. to turn the mill's X by its handle while using a dial
+    // indicator. Only for an axis with an enable pin (AxisNGpioEnablePin)
+    // and a scale. While it's free, its driver lets the motor go slack, and
+    // the axis's position is the scale's, so it follows the handle, and can
+    // be zeroed, set, halved and memorised as usual; nothing may move it.
+    // Holding it again (the same key) waits for the driver, takes up the
+    // backlash, then sets the position from the scale once its reading has
+    // settled (a re-base), so the memory slots and current feature still
+    // stand. The backlash is taken up against the way the handle was last
+    // turned, as the slack is all that way, so the table hardly moves. If
+    // the position can't be found again (the scale lost its reading while
+    // free, didn't settle, or the re-hold was stopped), the axis's position
+    // is unknown: nothing may move it until it's re-based from its scale
+    // (where that's possible), zeroed or set
+    enum class AxisHold {
+        Held,
+        Free,
+        // Being held again (see above)
+        Reholding,
+        // Held, but its position wasn't found again
+        PositionUnknown
+    };
+    AxisHold axisHold(int axisNumber) const;
+    // Whether the axis isn't held as usual (any of the other three)
+    bool isAxisFree(int axisNumber) const;
+    // Whether the axis can be freed at all (an enable pin and a scale)
+    bool canFreeAxis(int axisNumber) const;
+    // Why it can't be freed now, or empty
+    std::string freeAxisRefusal(int axisNumber) const;
+    // Frees it, or holds it again (or warns why not)
+    void toggleAxisFree(int axisNumber);
+#ifdef FAKE
+    // Turns a freed axis's simulated scale's lead screw by hand (by mm of
+    // its position), for the tests, and the fake build's nudge keys
+    void fakeTurnByHand(int axisNumber, double mm);
+#endif
+
     RotationDirection getChuckRotationDirection() const;
 
     const IConfigReader& config() const;
@@ -1122,6 +1160,18 @@ private:
         // also clears the motor's fault, if the driver's alarm has been
         // cleared)
         bool faulted { false };
+        // See axisHold()
+        AxisHold hold { AxisHold::Held };
+        // While free: the scale's position (in the motor's frame) when the
+        // handle was last seen turning, and which way it turned (+1 or -1,
+        // as the motor's steps go; 0 if not seen), to take the backlash up
+        // against it
+        std::optional<double> handRefMm;
+        int handDirection { 0 };
+        // The scale lost its reading while free (so its count may have been
+        // lost), so the position can't be found from it: until zeroed or
+        // set
+        bool handPositionLost { false };
         // (Null before initialise())
         std::unique_ptr<StepperMotor> motor;
         // (After the motor, so destroyed before it: a simulated scale reads
@@ -1310,6 +1360,16 @@ private:
 
     // Private functions
     void checkMotorFaults();
+    // See axisHold(): frees the axis, or starts holding it again
+    void freeAxis(int axisNumber);
+    void holdAxis(int axisNumber);
+    // Called from checkStatus() for a freed axis: its position follows its
+    // scale's
+    void trackFreeAxis(int axisNumber);
+    // The re-hold has ended, with the axis re-based from its scale or not
+    void endRehold(int axisNumber, bool rebased, const std::string& why);
+    // Its position is known again (zeroed, set, or re-based by hand)
+    void axisPositionFound(int axisNumber);
     // Stops everything (e.g. a multi-pass) when a limit switch trips
     void checkLimitSwitch();
     void checkSpindleStopped(float chuckRpm);

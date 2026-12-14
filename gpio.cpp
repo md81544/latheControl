@@ -38,7 +38,12 @@ void Gpio::setReversePin(int motor, PinState state)
 
 void Gpio::setEnablePin(int motor, PinState state)
 {
-    gpioWrite(m_enablePins.at(motor), state == PinState::high ? 1 : 0);
+    // (A motor without an enable pin has -1: see StepperMotor)
+    const int pin = m_enablePins.at(motor);
+    if (pin < 0) {
+        return;
+    }
+    gpioWrite(pin, state == PinState::high ? 1 : 0);
 }
 
 void Gpio::setRotaryEncoderCallback(

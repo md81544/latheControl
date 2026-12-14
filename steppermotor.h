@@ -100,6 +100,8 @@ public:
     // measured), keeping the slack taken up on whichever side it is now. The
     // position doesn't change, and nothing moves
     void resizeBacklashCompensation(unsigned int steps);
+    // The backlash compensation, in steps (as set by the two above)
+    unsigned int getBacklashCompensation() const;
     // Optional: the speed (in units/min, as for setSpeed()) at which a move
     // takes up the backlash, e.g. after a reversal. Without it, the take-up
     // steps go at the move's speed, ramping up as usual, so the leadscrew's
@@ -192,6 +194,22 @@ public:
     // re-zeroing)
     bool clearFault();
 
+    // Optional: the driver's enable input (ENA), so the motor can be freed,
+    // e.g. to turn its axis's handle by hand. The pin is the constructor's
+    // enablePin (-1 for none, when this does nothing); freeLevel is the
+    // level which frees it (on the mill's drivers, with ENA- to GND, high
+    // puts current through the driver's opto, which disables it). This
+    // drives the pin to the other level, so the motor holds, and the
+    // destructor does the same, so lc never leaves a motor free
+    void setEnableFreeLevel(PinState freeLevel);
+    bool hasEnablePin() const;
+    // Frees the motor (it stops at once, and ignores all requests to move,
+    // as for a fault), or makes it hold again. While it's free, its step
+    // count doesn't follow the axis: the caller must deal with that. Does
+    // nothing without an enable pin
+    void setFree(bool free);
+    bool isFree() const;
+
     // Optional: limit switches, e.g. at the ends of an axis's travel. Several
     // switches can share one pin (e.g. normally-closed switches wired in
     // series, so that any of them opening, or a broken wire, reads as active),
@@ -222,7 +240,7 @@ private:
     // Called with the lock held before a move starts: trips at once if the
     // limit pin is active (and armed). Returns true if the motor is tripped
     bool limitTrippedBeforeMove();
-    // Whether the motor mustn't move (faulted, or a limit switch tripped)
+    // Whether the motor mustn't move (faulted, freed, or a limit switch tripped)
     bool isBlocked() const;
     // Internal, only to be used from within an existing lock scope:
     void synchronise();
@@ -242,7 +260,7 @@ private:
     std::atomic<Direction> m_direction { Direction::forward };
     // lock should be taken before any code outside the
     // background thread changes any member variables
-    PriorityInheritanceMutex m_mtx;
+    mutable PriorityInheritanceMutex m_mtx;
     // Wakes the motor thread when it is idle (see the thread loop), so must be
     // notified whenever there may be something new for it to do
     std::condition_variable_any m_wake;
@@ -303,6 +321,12 @@ private:
     // These are guarded by m_mtx:
     bool m_alarmActive { false };
     uint32_t m_alarmActiveSince { 0 };
+
+    // See setEnableFreeLevel() and setFree()
+    int m_enablePin { -1 };
+    bool m_enableConfigured { false };
+    PinState m_enableFreeLevel { PinState::high };
+    std::atomic<bool> m_free { false };
 
     // Limit switch monitoring. See setLimitPin()
     std::atomic<int> m_limitPin { -1 }; // -1 = none

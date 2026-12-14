@@ -1867,6 +1867,16 @@ void Controller::processKey(int t)
                     }
                     break;
                 }
+            case key::a1_F6: // free axis 1 (or hold it again)
+                {
+                    m_model->toggleAxisFree(1);
+                    break;
+                }
+            case key::a2_F6: // free axis 2 (or hold it again)
+                {
+                    m_model->toggleAxisFree(2);
+                    break;
+                }
             case key::clearLimitTrip:
                 {
                     m_model->clearLimitSwitchTrip();

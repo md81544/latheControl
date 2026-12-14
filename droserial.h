@@ -117,6 +117,10 @@ public:
 
     std::optional<int32_t> readCounts() const override;
     void setErrorMm(double mm);
+    // Turns the simulated lead screw by hand (as if the motor had been freed
+    // and its handle wound), by mm of the motor's position: the table follows
+    // once the slack is taken up, as it does for the motor
+    void turnByHand(double mm);
     // Where the simulated table is now, in mm (what it follows, plus the
     // error): not averaged, so without the lag (for the tests, e.g. to see a
     // move that ends past its target, which the reading may not catch up with
@@ -136,6 +140,8 @@ private:
     mutable std::optional<double> m_table;
     std::atomic<int32_t> m_counts { START_COUNTS };
     std::atomic<double> m_errorMm { 0.0 };
+    // See turnByHand()
+    std::atomic<double> m_handMm { 0.0 };
     std::atomic<bool> m_stop { false };
     std::thread m_thread;
 };
