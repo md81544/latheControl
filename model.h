@@ -569,8 +569,37 @@ public:
     // (+1 or -1): away from the chuck, for a lathe's Z
     double axis1BacklashMeasureDistanceMm() const;
     int axis1BacklashMeasureFirstDirection() const;
-    // Once a measurement has finished, its result, to show (once)
+    // Once a measurement has finished, its result, to show (once), with the
+    // survey's so far (see axis1BacklashSurveyLines())
     std::optional<std::vector<std::string>> takeBacklashReport();
+    // Each finished measurement adds a position to the survey (see
+    // BacklashSurvey), until finishAxis1BacklashSurvey(): the operator moves
+    // the axis between them, to measure along it. Nothing until the first
+    const std::optional<BacklashSurvey>& axis1BacklashSurvey() const;
+    // The survey so far, and the compensation set now, to show
+    std::vector<std::string> axis1BacklashSurveyLines() const;
+    // Whether a measurement varied by more than a few of the scale's counts,
+    // so is only a rough guide
+    bool isRoughBacklashMeasurement(const BacklashMeasurement::Result& result) const;
+    // Forgets the last position measured (e.g. it was rough)
+    void discardLastAxis1BacklashPosition();
+    // Axis1BacklashCompensationSteps, and how many steps a backlash of mm is
+    // (rounded, and never less than none)
+    long axis1BacklashCompensationSteps() const;
+    long axis1BacklashStepsFor(double mm) const;
+    // What else setting the compensation to steps would affect, given the
+    // survey: a big change, and the scale settings which allow for how far
+    // the table can be from the motor after a reversal. Nothing if all's well
+    std::vector<std::string> axis1BacklashChangeWarnings(long steps) const;
+    // Ends the survey, adding it to the history (backlash_history.csv, beside
+    // the config file). With steps, sets Axis1BacklashCompensationSteps to it,
+    // in the config file (keeping the old one as .bak, with a comment saying
+    // why: choice, e.g. "mean"), and straight away (the slack stays on the
+    // side it was taken up, so nothing moves). If the file can't be changed,
+    // nothing is, and this says why (and the survey is kept). Not while
+    // anything moves
+    std::optional<std::string>
+    finishAxis1BacklashSurvey(std::optional<long> steps, std::string_view choice);
 
     // An axis's scale against its motor, each time the axis stops and the
     // scale settles. Within Axis1ScaleWarnMm, with Axis1ScaleRebase, the
@@ -711,6 +740,44 @@ public:
     void lockAxis(int axisNumber);
     void unlockAxis(int axisNumber);
     bool isAxisLocked(int axisNumber) const;
+
+    // Freeing a motorised axis (its leader, then F6, or the menu's System
+    // category), e.g. to turn the mill's X by its handle while using a dial
+    // indicator. Only for an axis with an enable pin (AxisNGpioEnablePin)
+    // and a scale. While it's free, its driver lets the motor go slack, and
+    // the axis's position is the scale's, so it follows the handle, and can
+    // be zeroed, set, halved and memorised as usual; nothing may move it.
+    // Holding it again (the same key) waits for the driver, takes up the
+    // backlash, then sets the position from the scale once its reading has
+    // settled (a re-base), so the memory slots and current feature still
+    // stand. The backlash is taken up against the way the handle was last
+    // turned, as the slack is all that way, so the table hardly moves. If
+    // the position can't be found again (the scale lost its reading while
+    // free, didn't settle, or the re-hold was stopped), the axis's position
+    // is unknown: nothing may move it until it's re-based from its scale
+    // (where that's possible), zeroed or set
+    enum class AxisHold {
+        Held,
+        Free,
+        // Being held again (see above)
+        Reholding,
+        // Held, but its position wasn't found again
+        PositionUnknown
+    };
+    AxisHold axisHold(int axisNumber) const;
+    // Whether the axis isn't held as usual (any of the other three)
+    bool isAxisFree(int axisNumber) const;
+    // Whether the axis can be freed at all (an enable pin and a scale)
+    bool canFreeAxis(int axisNumber) const;
+    // Why it can't be freed now, or empty
+    std::string freeAxisRefusal(int axisNumber) const;
+    // Frees it, or holds it again (or warns why not)
+    void toggleAxisFree(int axisNumber);
+#ifdef FAKE
+    // Turns a freed axis's simulated scale's lead screw by hand (by mm of
+    // its position), for the tests, and the fake build's nudge keys
+    void fakeTurnByHand(int axisNumber, double mm);
+#endif
 
     RotationDirection getChuckRotationDirection() const;
 
@@ -954,6 +1021,9 @@ private:
     int m_backlashSettleCount { 0 };
     double m_backlashPreviousSpeed { 0.0 };
     std::optional<std::vector<std::string>> m_backlashReport;
+    // Where the measurement started (to record it in the survey)
+    double m_backlashStartMm { 0.0 };
+    std::optional<BacklashSurvey> m_backlashSurvey;
     // Each axis's memory slots (see getMemory()), indexed by its number less
     // one: positions in mm, which for a motorised axis are whole steps
     static constexpr std::size_t MEMORY_SLOTS = 6;
@@ -1090,6 +1160,18 @@ private:
         // also clears the motor's fault, if the driver's alarm has been
         // cleared)
         bool faulted { false };
+        // See axisHold()
+        AxisHold hold { AxisHold::Held };
+        // While free: the scale's position (in the motor's frame) when the
+        // handle was last seen turning, and which way it turned (+1 or -1,
+        // as the motor's steps go; 0 if not seen), to take the backlash up
+        // against it
+        std::optional<double> handRefMm;
+        int handDirection { 0 };
+        // The scale lost its reading while free (so its count may have been
+        // lost), so the position can't be found from it: until zeroed or
+        // set
+        bool handPositionLost { false };
         // (Null before initialise())
         std::unique_ptr<StepperMotor> motor;
         // (After the motor, so destroyed before it: a simulated scale reads
@@ -1278,6 +1360,16 @@ private:
 
     // Private functions
     void checkMotorFaults();
+    // See axisHold(): frees the axis, or starts holding it again
+    void freeAxis(int axisNumber);
+    void holdAxis(int axisNumber);
+    // Called from checkStatus() for a freed axis: its position follows its
+    // scale's
+    void trackFreeAxis(int axisNumber);
+    // The re-hold has ended, with the axis re-based from its scale or not
+    void endRehold(int axisNumber, bool rebased, const std::string& why);
+    // Its position is known again (zeroed, set, or re-based by hand)
+    void axisPositionFound(int axisNumber);
     // Stops everything (e.g. a multi-pass) when a limit switch trips
     void checkLimitSwitch();
     void checkSpindleStopped(float chuckRpm);

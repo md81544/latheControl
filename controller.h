@@ -85,8 +85,17 @@ private:
     void logKey(int key) const;
     // Asks before measuring axis 1's backlash, as it moves the axis
     void confirmMeasureBacklash();
-    // Shows the result once a backlash measurement has finished
+    // Shows the result once a backlash measurement has finished, and asks
+    // what next (see chooseBacklashNext())
     void showBacklashReport();
+    // With the backlash survey's results (lines): measure at another
+    // position, or finish, setting the compensation to the mean or the
+    // smallest, or leaving it. justMeasured: lines include the measurement
+    // just made, which may be discarded
+    void chooseBacklashNext(std::vector<std::string> lines, bool justMeasured);
+    // Asks before setting axis 1's backlash compensation to steps (in the
+    // config file, and straight away), back to chooseBacklashNext() if not
+    void confirmBacklashChange(long steps, std::string choice);
     // Asks which to believe when axis 1's scale and motor disagree (see
     // Model::axis1ScaleMismatchMm()), or says its scale is misreading
     void checkScaleMismatch();
@@ -128,10 +137,12 @@ private:
     calc::Context positionCalculator(int axisNumber) const;
     // A line for those dialogs, saying so
     std::string pHint(int axisNumber) const;
+    // (With additionalText shown above the list)
     void listPicker(
         std::string_view prompt,
         std::vector<std::string> listItems,
-        std::function<void(std::optional<std::size_t>)> onDone);
+        std::function<void(std::optional<std::size_t>)> onDone,
+        std::vector<std::string> additionalText = {});
     // The multi-pass dialog's axes, positions and directions (not its setup)
     MultiPassDialogInfo multiPassDialogInfo() const;
     // An axis's label, units and decimals, as the dialogs show them

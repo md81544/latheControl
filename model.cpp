@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <sstream>
 #include <utility>
@@ -69,6 +71,47 @@ void configureAlarm(
     const auto activeLevel = level == "high" ? mgo::PinState::high : mgo::PinState::low;
     motor.setAlarmPin(std::stoi(pin), activeLevel);
     MGOLOG(axisPrefix << " monitoring driver alarm on GPIO " << pin << ", active " << level);
+}
+
+// The GPIO an axis's driver's enable input (ENA) is wired to
+// ("Axis1GpioEnablePin" etc), or -1 for none. Empty means none; so does 0,
+// which the configs once had as a placeholder, as GPIO0 is the HAT ID
+// EEPROM's data line, so mustn't be driven
+int enablePin(const mgo::IConfigReader& config, const std::string& axisPrefix)
+{
+    const std::string pin = config.read(axisPrefix + "GpioEnablePin", "");
+    if (pin.empty()) {
+        return -1;
+    }
+    const int number = std::stoi(pin);
+    if (number <= 0) {
+        MGOLOG(
+            "*** Warning *** " << axisPrefix << "GpioEnablePin = " << pin
+                               << " ignored (GPIO0 is the HAT ID EEPROM's): leave it empty for "
+                                  "no enable pin");
+        return -1;
+    }
+    return number;
+}
+
+// Drives a motor's enable pin, if it has one, so the motor holds; and sets
+// the level which frees it ("Axis1GpioEnablePinFreeLevel", high unless set)
+void configureEnable(
+    mgo::StepperMotor& motor,
+    const mgo::IConfigReader& config,
+    const std::string& axisPrefix)
+{
+    const int pin = enablePin(config, axisPrefix);
+    if (pin < 0) {
+        return;
+    }
+    std::string level = config.read(axisPrefix + "GpioEnablePinFreeLevel", "high");
+    std::transform(level.begin(), level.end(), level.begin(), ::tolower);
+    const auto freeLevel = level == "low" ? mgo::PinState::low : mgo::PinState::high;
+    motor.setEnableFreeLevel(freeLevel);
+    MGOLOG(
+        axisPrefix << " driver's enable input on GPIO " << pin << ": "
+                   << (freeLevel == mgo::PinState::high ? "high" : "low") << " frees the motor");
 }
 
 // Sets up a limit switch input on a motor, if the config file specifies one
@@ -211,7 +254,7 @@ void Model::initialise()
         m_gpio,
         m_config.readLong("Axis1GpioStepPin", 8),
         m_config.readLong("Axis1GpioReversePin", 7),
-        m_config.readLong("Axis1GpioEnablePin", 0),
+        enablePin(m_config, "Axis1"),
         axis1StepsPerRevolution,
         axis1ConversionFactor,
         maxAxis1Rpm,
@@ -222,6 +265,7 @@ void Model::initialise()
         MGOLOG("*** Warning *** axis1 steppermotor thread not running real-time");
     }
     configureAlarm(*motor(1), m_config, "Axis1");
+    configureEnable(*motor(1), m_config, "Axis1");
     configureLimitSwitch(*motor(1), m_config);
     configureMotorThread(*motor(1), m_config, "Axis1");
 
@@ -233,7 +277,7 @@ void Model::initialise()
         m_gpio,
         m_config.readLong("Axis2GpioStepPin", 20),
         m_config.readLong("Axis2GpioReversePin", 21),
-        m_config.readLong("Axis2GpioEnablePin", 0),
+        enablePin(m_config, "Axis2"),
         axis2StepsPerRevolution,
         axis2ConversionFactor,
         maxAxis2Rpm,
@@ -242,6 +286,7 @@ void Model::initialise()
         MGOLOG("*** Warning *** axis2 steppermotor thread not running real-time");
     }
     configureAlarm(*motor(2), m_config, "Axis2");
+    configureEnable(*motor(2), m_config, "Axis2");
     configureLimitSwitch(*motor(2), m_config);
     if (const std::string pin = m_config.read("LimitSwitchPin", ""); !pin.empty()) {
         MGOLOG(
@@ -393,6 +438,9 @@ void Model::checkStatus()
             StepperMotor* m = motor(n);
             sc->update(m->getPosition(), m->isRunning(), m->getSpeed());
             logScaleNoise(n);
+            if (axisState(n).hold == AxisHold::Free) {
+                trackFreeAxis(n);
+            }
         }
     }
     for (auto& axis : m_manualAxes) {
@@ -708,7 +756,8 @@ void Model::clearMotorFault(int axisNumber)
 {
     // Called when an axis is re-zeroed or its position set, which re-establishes
     // the position lost in a fault. The motor will only clear its fault if its
-    // driver is no longer in alarm
+    // driver is no longer in alarm. (And the position lost after being freed)
+    axisPositionFound(axisNumber);
     bool& faulted = axisState(axisNumber).faulted;
     if (!faulted) {
         return;
@@ -738,6 +787,22 @@ std::string Model::getFaultMessage() const
     }
     if (axisState(2).faulted) {
         add(axisLabel(2));
+    }
+    for (const int n : { 1, 2 }) {
+        if (axisState(n).hold != AxisHold::PositionUnknown) {
+            continue;
+        }
+        if (!message.empty()) {
+            message += "  ";
+        }
+        const std::string label = axisLabel(n);
+        message += axisState(n).handPositionLost
+            ? fmt::format("{} POSITION UNKNOWN after being freed: zero or set {}", label, label)
+            : fmt::format(
+                  "{} POSITION UNKNOWN after being freed: re-base {} from its scale, or zero or "
+                  "set it",
+                  label,
+                  label);
     }
     if (limitSwitchTripped()) {
         if (!message.empty()) {
@@ -2160,6 +2225,16 @@ std::string Model::axisStatus(int axisNumber) const
             ? "Finishing on the scale"
             : fmt::format("Finishing on the scale (correction {})", finish->corrections);
     }
+    switch (axisState(axisNumber).hold) {
+        case AxisHold::Held:
+            break;
+        case AxisHold::Free:
+            return "FREE: turn by hand";
+        case AxisHold::Reholding:
+            return "holding again";
+        case AxisHold::PositionUnknown:
+            return "position unknown";
+    }
     if (axisNumber == 1 && m_backlashMeasurement) {
         return fmt::format(
             "Measuring backlash: move {} of {}",
@@ -2485,6 +2560,15 @@ void Model::rapid(int axisNumber, AxisDirection direction)
 
 void Model::nudge(int axisNumber, AxisDirection direction, double mm)
 {
+#ifdef FAKE
+    // (In the fake build, a freed axis's nudges turn its handle instead, to
+    // try freeing it out: the way the nudge would have moved it)
+    if (axisState(axisNumber).hold == AxisHold::Free && scaleState(axisNumber).fake) {
+        const double sign = motor(axisNumber)->getConversionFactor() < 0.0 ? -1.0 : 1.0;
+        fakeTurnByHand(axisNumber, stepSign(axisNumber, direction) * sign * mm);
+        return;
+    }
+#endif
     if (axisMoveRefused(axisNumber)) {
         return;
     }
@@ -3134,7 +3218,8 @@ double Model::backlashCompensationMm(int axisNumber) const
 bool Model::canMeasureAxis1Backlash() const
 {
     return scale(1) && scale(1)->isAligned() && !m_backlashMeasurement && !scaleState(1).finish
-        && m_mode == Mode::None && !isAxisLocked(1) && !motor(1)->isRunning()
+        && m_mode == Mode::None && !isAxisLocked(1) && !isAxisFree(1) && !isAxisFree(2)
+        && !motor(1)->isRunning()
         && !motor(2)->isRunning() && !isMotionSequenceRunning() && !limitSwitchTripped()
         && !motor(1)->isFaulted();
 }
@@ -3163,6 +3248,7 @@ void Model::axis1MeasureBacklash()
         return;
     }
     m_backlashPreviousSpeed = motor(1)->getSpeed();
+    m_backlashStartMm = motor(1)->getPosition();
     motor(1)->setSpeed(m_config.readDouble("Axis1SpeedPreset2", 40.0));
     m_backlashMeasurement.emplace(
         motor(1)->getPosition(),
@@ -3212,26 +3298,33 @@ void Model::advanceBacklashMeasurement()
         return;
     }
     const BacklashMeasurement::Result r = m_backlashMeasurement->result();
-    const double perStep = std::abs(motor(1)->getConversionFactor());
-    const long steps = std::lround(r.backlashMm() / perStep);
+    const long steps = axis1BacklashStepsFor(r.backlashMm());
     const double countMm = 1.0 / scale(1)->countsPerMm();
+    std::string at = formatPosition(1, m_backlashStartMm);
+    // (Without the space formatPosition() leaves for a sign)
+    at = fmt::format("{} {}", at.substr(at.find_first_not_of(' ')), axisUnitName(1));
     MGOLOG(
         fmt::format(
-            "{}'s backlash measured: {:.4f} mm ({} steps); shortfall after reversing {:+.4f} mm "
-            "positive, {:+.4f} mm negative, spread {:.4f} mm",
+            "{}'s backlash measured at {}: {:.4f} mm ({} steps); shortfall after reversing "
+            "{:+.4f} mm positive, {:+.4f} mm negative, spread {:.4f} mm",
             label,
+            at,
             r.backlashMm(),
             steps,
             r.positiveShortfallMm,
             r.negativeShortfallMm,
             r.spreadMm));
+    if (!m_backlashSurvey) {
+        m_backlashSurvey.emplace();
+    }
+    m_backlashSurvey->add(m_backlashStartMm, r);
     std::vector<std::string> report {
-        fmt::format("{}'s backlash is {:.3f} mm, which is {} steps.", label, r.backlashMm(), steps),
         fmt::format(
-            "Axis1BacklashCompensationSteps is {} now.",
-            m_config.readLong("Axis1BacklashCompensationSteps", 0)),
-        "To use the new value, change it in the config file.",
-        "",
+            "At {}, {}'s backlash is {:.3f} mm, which is {} steps.",
+            at,
+            label,
+            r.backlashMm(),
+            steps),
         fmt::format(
             "After reversing, {} differed by {:+.3f} mm moving right, and {:+.3f} mm moving left",
             label,
@@ -3242,13 +3335,242 @@ void Model::advanceBacklashMeasurement()
             r.spreadMm,
             countMm),
     };
-    if (r.spreadMm > 3.0 * countMm) {
-        report.push_back("");
-        report.push_back("They varied by more than a few counts, so take this as a rough guide,");
-        report.push_back("and perhaps measure again.");
+    if (isRoughBacklashMeasurement(r)) {
+        report.push_back("They varied by more than a few counts, so take this one as a rough");
+        report.push_back("guide: perhaps discard it, and measure again.");
+    }
+    report.push_back("");
+    for (auto& line : axis1BacklashSurveyLines()) {
+        report.push_back(std::move(line));
     }
     m_backlashReport = std::move(report);
     endBacklashMeasurement("finished");
+}
+
+const std::optional<BacklashSurvey>& Model::axis1BacklashSurvey() const
+{
+    return m_backlashSurvey;
+}
+
+std::vector<std::string> Model::axis1BacklashSurveyLines() const
+{
+    std::vector<std::string> lines;
+    if (m_backlashSurvey && !m_backlashSurvey->empty()) {
+        const auto& survey = *m_backlashSurvey;
+        const std::size_t n = survey.positions().size();
+        if (n == 1) {
+            lines.push_back(
+                fmt::format(
+                    "Measured at 1 position so far: {:.3f} mm ({} steps).",
+                    survey.meanMm(),
+                    axis1BacklashStepsFor(survey.meanMm())));
+        } else {
+            lines.push_back(
+                fmt::format(
+                    "Measured at {} positions: a mean of {:.3f} mm ({} steps),",
+                    n,
+                    survey.meanMm(),
+                    axis1BacklashStepsFor(survey.meanMm())));
+            lines.push_back(
+                fmt::format(
+                    "from {:.3f} mm ({} steps) to {:.3f} mm ({} steps).",
+                    survey.smallestMm(),
+                    axis1BacklashStepsFor(survey.smallestMm()),
+                    survey.largestMm(),
+                    axis1BacklashStepsFor(survey.largestMm())));
+        }
+    }
+    lines.push_back(
+        fmt::format(
+            "Axis1BacklashCompensationSteps is {} now ({:.3f} mm).",
+            axis1BacklashCompensationSteps(),
+            backlashCompensationMm(1)));
+    return lines;
+}
+
+bool Model::isRoughBacklashMeasurement(const BacklashMeasurement::Result& result) const
+{
+    const auto* s = scale(1);
+    return s && result.spreadMm > 3.0 / s->countsPerMm();
+}
+
+void Model::discardLastAxis1BacklashPosition()
+{
+    if (m_backlashSurvey) {
+        m_backlashSurvey->discardLast();
+        MGOLOG(fmt::format("{}'s last backlash measurement discarded", axisLabel(1)));
+    }
+}
+
+long Model::axis1BacklashCompensationSteps() const
+{
+    return static_cast<long>(m_config.readLong("Axis1BacklashCompensationSteps", 0));
+}
+
+long Model::axis1BacklashStepsFor(double mm) const
+{
+    return std::max(0L, std::lround(mm / std::abs(motor(1)->getConversionFactor())));
+}
+
+std::vector<std::string> Model::axis1BacklashChangeWarnings(long steps) const
+{
+    std::vector<std::string> warnings;
+    const std::string label = axisLabel(1);
+    const long current = axis1BacklashCompensationSteps();
+    if (current > 0 && std::abs(steps - current) * 2 > current) {
+        warnings.push_back(
+            fmt::format(
+                "That's a big change from {} steps: check the measurements look right.", current));
+    }
+    if (!m_backlashSurvey || m_backlashSurvey->empty()) {
+        return warnings;
+    }
+    const double newMm = static_cast<double>(steps) * std::abs(motor(1)->getConversionFactor());
+    // Where the backlash is less than the compensation, the table goes
+    // further than the motor on a reversal; where it's more, not as far
+    const double furtherMm = std::max(0.0, newMm - m_backlashSurvey->smallestMm());
+    const double shortMm = std::max(0.0, m_backlashSurvey->largestMm() - newMm);
+    const double approachMm = m_config.readDouble("Axis1ScaleApproachMm", 0.0);
+    // (With the margin Axis1ScaleApproachMm was chosen with: see lc_mill.cfg)
+    if (m_config.readBool("Axis1ScaleFinishMoves", false) && approachMm > 0.0
+        && furtherMm + 0.1 > approachMm) {
+        warnings.push_back(
+            fmt::format(
+                "Where its backlash is smallest, {} could go {:.3f} mm further than the motor",
+                label,
+                furtherMm));
+        warnings.push_back(
+            fmt::format(
+                "on a reversal: within 0.1 mm of Axis1ScaleApproachMm ({}), so a move",
+                approachMm));
+        warnings.push_back("finished on the scale could end past its target. Perhaps raise it.");
+    }
+    const double warnMm = m_config.readDouble("Axis1ScaleWarnMm", 0.0);
+    if (const double apartMm = std::max(furtherMm, shortMm); warnMm > 0.0 && apartMm >= warnMm) {
+        warnings.push_back(
+            fmt::format(
+                "{}'s scale and motor could be {:.3f} mm apart after a reversal, which is more",
+                label,
+                apartMm));
+        warnings.push_back(
+            fmt::format(
+                "than Axis1ScaleWarnMm ({}): that stops everything, and asks which to believe.",
+                warnMm));
+    }
+    return warnings;
+}
+
+namespace {
+
+// Today's date as the config files' notes give it, e.g. "5 Dec 2026"
+std::string todayText()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm local {};
+    localtime_r(&now, &local);
+    char text[32];
+    std::strftime(text, sizeof text, "%d %b %Y", &local);
+    return text[0] == '0' ? text + 1 : text;
+}
+
+std::string nowIsoText()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm local {};
+    localtime_r(&now, &local);
+    char text[32];
+    std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", &local);
+    return text;
+}
+
+} // namespace
+
+std::optional<std::string>
+Model::finishAxis1BacklashSurvey(std::optional<long> steps, std::string_view choice)
+{
+    if (m_backlashMeasurement || motor(1)->isRunning()) {
+        return fmt::format("{} is moving", axisLabel(1));
+    }
+    const std::string key = "Axis1BacklashCompensationSteps";
+    const long before = axis1BacklashCompensationSteps();
+    const std::string file = m_config.fileName();
+    const bool measured = m_backlashSurvey && !m_backlashSurvey->empty();
+    if (steps) {
+        if (!file.empty()) {
+            std::string comment = fmt::format("{}, set to the {}", todayText(), choice);
+            if (measured) {
+                const auto& survey = *m_backlashSurvey;
+                const std::size_t n = survey.positions().size();
+                comment = n == 1
+                    ? fmt::format(
+                          "{}, measured with the scale as {:.3f} mm, set to the {}",
+                          todayText(),
+                          survey.meanMm(),
+                          choice)
+                    : fmt::format(
+                          "{}, measured with the scale at {} positions as {:.3f} to {:.3f} mm "
+                          "(a mean of {:.3f}), set to the {}",
+                          todayText(),
+                          n,
+                          survey.smallestMm(),
+                          survey.largestMm(),
+                          survey.meanMm(),
+                          choice);
+            }
+            if (auto failed = updateConfigFile(file, key, std::to_string(*steps), comment)) {
+                MGOLOG(fmt::format("Couldn't set {} to {}: {}", key, *steps, *failed));
+                return failed;
+            }
+        }
+        m_config.set(key, std::to_string(*steps));
+        motor(1)->resizeBacklashCompensation(static_cast<unsigned int>(*steps));
+        MGOLOG(
+            fmt::format(
+                "{} set to {} (was {}), the {}{}",
+                key,
+                *steps,
+                before,
+                choice,
+                file.empty() ? "" : fmt::format(", and written to {}", file)));
+    } else {
+        MGOLOG(fmt::format("{} left at {}", key, before));
+    }
+    if (measured && !file.empty()) {
+        // (A history to see it change over time. Not worth stopping for if
+        // it can't be written: the log has it all too)
+        const auto history = std::filesystem::path(file).parent_path() / "backlash_history.csv";
+        const bool isNew = !std::filesystem::exists(history);
+        std::ofstream out(history, std::ios::app);
+        if (out) {
+            const auto& survey = *m_backlashSurvey;
+            if (isNew) {
+                out << "when,config,axis,steps_before,steps_after,choice,positions,mean_mm,"
+                       "smallest_mm,largest_mm,each_position_mm_and_backlash_mm\n";
+            }
+            std::string each;
+            for (const auto& p : survey.positions()) {
+                each += fmt::format(
+                    "{}{:.3f}:{:.4f}", each.empty() ? "" : " ", p.atMm, p.result.backlashMm());
+            }
+            out << fmt::format(
+                "{},{},{},{},{},{},{},{:.4f},{:.4f},{:.4f},{}\n",
+                nowIsoText(),
+                std::filesystem::path(file).filename().string(),
+                axisLabel(1),
+                before,
+                steps ? std::to_string(*steps) : "",
+                steps ? std::string(choice) : "unchanged",
+                survey.positions().size(),
+                survey.meanMm(),
+                survey.smallestMm(),
+                survey.largestMm(),
+                each);
+        } else {
+            MGOLOG(fmt::format("Couldn't add to {}", history.string()));
+        }
+    }
+    m_backlashSurvey.reset();
+    return std::nullopt;
 }
 
 void Model::endBacklashMeasurement(const std::string& why)
@@ -3272,8 +3594,11 @@ void Model::checkScaleAtRest(int axisNumber)
     const auto key = [axisNumber](std::string_view name) {
         return fmt::format("Axis{}Scale{}", axisNumber, name);
     };
-    // (Not while measuring the backlash, which compares them itself)
-    if (!scale(axisNumber) || m_backlashMeasurement) {
+    // (Not while measuring the backlash, which compares them itself, nor
+    // while the axis is free or being held again, when the position follows
+    // the scale: see axisHold())
+    if (!scale(axisNumber) || m_backlashMeasurement
+        || axisState(axisNumber).hold != AxisHold::Held) {
         return;
     }
     // A misread stops everything at once, rather than once the reading has
@@ -3855,7 +4180,10 @@ bool Model::canRebaseFromScale(int axisNumber) const
     const bool atRest = scaleAtRestMode() && !m_multiPass.inProgress();
     return scale(axisNumber) && !motor(axisNumber)->isRunning() && scalePositionMm(axisNumber)
         && scale(axisNumber)->isSteady() && (atRest || multiPassPausedForRebase())
-        && !isMotionSequenceRunning() && !scaleState(axisNumber).finish && !m_backlashMeasurement;
+        && !isMotionSequenceRunning() && !scaleState(axisNumber).finish && !m_backlashMeasurement
+        && (axisState(axisNumber).hold == AxisHold::Held
+            || (axisState(axisNumber).hold == AxisHold::PositionUnknown
+                && !axisState(axisNumber).handPositionLost));
 }
 
 void Model::rebaseFromScaleByHand(int axisNumber)
@@ -3881,6 +4209,7 @@ void Model::rebaseFromScaleByHand(int axisNumber)
         return;
     }
     rebaseFromScale(axisNumber, "re-based by hand");
+    axisPositionFound(axisNumber);
 }
 
 void Model::keepMotorPosition(int axisNumber)
@@ -4478,6 +4807,28 @@ void Model::unlockAxis(int axisNumber)
 
 bool Model::moveRefused(std::initializer_list<int> axisNumbers)
 {
+    // (A freed axis first: see axisHold())
+    for (const int n : axisNumbers) {
+        const std::string label = axisLabel(n);
+        switch (axisState(n).hold) {
+            case AxisHold::Held:
+                continue;
+            case AxisHold::Free:
+                m_warning = fmt::format("{} is free: hold it again first", label);
+                break;
+            case AxisHold::Reholding:
+                m_warning = fmt::format("{} is being held again: wait a moment", label);
+                break;
+            case AxisHold::PositionUnknown:
+                m_warning = fmt::format(
+                    "{}'s position is unknown: re-base it from its scale, or zero or set it, "
+                    "first",
+                    label);
+                break;
+        }
+        MGOLOG(fmt::format("Move refused: {} isn't held", label));
+        return true;
+    }
     std::string which;
     for (const int n : axisNumbers) {
         if (isAxisLocked(n)) {
@@ -4502,6 +4853,275 @@ bool Model::isAxisLocked(int axisNumber) const
     }
     return false;
 }
+
+Model::AxisHold Model::axisHold(int axisNumber) const
+{
+    return axisState(axisNumber).hold;
+}
+
+bool Model::isAxisFree(int axisNumber) const
+{
+    return axisState(axisNumber).hold != AxisHold::Held;
+}
+
+bool Model::canFreeAxis(int axisNumber) const
+{
+    return motor(axisNumber)->hasEnablePin() && scale(axisNumber);
+}
+
+std::string Model::freeAxisRefusal(int axisNumber) const
+{
+    const std::string label = axisLabel(axisNumber);
+    if (!motor(axisNumber)->hasEnablePin()) {
+        return fmt::format("{} has no enable pin (Axis{}GpioEnablePin)", label, axisNumber);
+    }
+    if (!scale(axisNumber)) {
+        return fmt::format("{} has no scale to find its position again", label);
+    }
+    if (lockRefused(axisNumber) || motor(1)->isRunning() || motor(2)->isRunning()
+        || anyFinishingOnScale()) {
+        return fmt::format("Stop {} before freeing it", label);
+    }
+    // (Its position must stay where they expect it, even if it's found again)
+    if (!scaleAtRestMode() || m_multiPass.inProgress() || m_multiPassMovingToStart) {
+        return fmt::format("{} can't be freed in this mode", label);
+    }
+    if (m_backlashMeasurement) {
+        return fmt::format("{} can't be freed while measuring its backlash", label);
+    }
+    if (anyScaleMismatch()) {
+        return fmt::format("{}'s scale and motor disagree: deal with that first", label);
+    }
+    if (axisState(axisNumber).faulted) {
+        return fmt::format("{} has a motor fault: clear it first", label);
+    }
+    // (Without a reading, nothing would follow the handle, and the position
+    // couldn't be found again)
+    if (!scalePositionMm(axisNumber)) {
+        return fmt::format("{}'s scale has no reading", label);
+    }
+    return "";
+}
+
+void Model::toggleAxisFree(int axisNumber)
+{
+    switch (axisState(axisNumber).hold) {
+        case AxisHold::Free:
+            holdAxis(axisNumber);
+            break;
+        case AxisHold::Reholding:
+            // (Keys wait for it anyway, as for any motion sequence)
+            break;
+        case AxisHold::Held:
+        case AxisHold::PositionUnknown:
+            freeAxis(axisNumber);
+            break;
+    }
+}
+
+void Model::freeAxis(int axisNumber)
+{
+    if (std::string why = freeAxisRefusal(axisNumber); !why.empty()) {
+        m_warning = why;
+        return;
+    }
+    MotorAxisState& state = axisState(axisNumber);
+    motor(axisNumber)->setFree(true);
+    scale(axisNumber)->setFree(true);
+    // (From an unknown position, it stays unknown if the scale lost its
+    // reading: see handPositionLost)
+    state.hold = AxisHold::Free;
+    state.handRefMm.reset();
+    state.handDirection = 0;
+    MGOLOG(
+        fmt::format(
+            "{} freed at {:.4f}: its position follows its scale until it's held again",
+            axisLabel(axisNumber),
+            motor(axisNumber)->getPosition()));
+}
+
+void Model::trackFreeAxis(int axisNumber)
+{
+    MotorAxisState& state = axisState(axisNumber);
+    AxisScale* sc = scale(axisNumber);
+    StepperMotor* m = motor(axisNumber);
+    if (!sc->hasReading()) {
+        // (The sender may have been switched off, which loses its count)
+        if (!state.handPositionLost) {
+            MGOLOG(
+                fmt::format(
+                    "*** Warning *** {}'s scale lost its reading while it was free: its position "
+                    "is lost",
+                    axisLabel(axisNumber)));
+        }
+        state.handPositionLost = true;
+        return;
+    }
+    // (Not lined up yet, e.g. just after it was zeroed: once it is)
+    const auto position = sc->positionMm();
+    if (!position) {
+        return;
+    }
+    // Which way the handle was last turned, from changes of more than flicker
+    if (!state.handRefMm) {
+        state.handRefMm = *position;
+    }
+    const double change = *position - *state.handRefMm;
+    if (std::abs(change) * sc->countsPerMm() >= AxisScale::REST_CHANGE_COUNTS) {
+        state.handDirection = change / m->getConversionFactor() > 0.0 ? 1 : -1;
+        state.handRefMm = *position;
+    }
+    // The position follows the scale (to the nearest step), as a re-base
+    // does, but without logging each one
+    if (std::abs(*position - m->getPosition()) * sc->countsPerMm() < 1.0) {
+        return;
+    }
+    m->setPosition(*position);
+    state.motorLog.step = m->getCurrentStep();
+    sc->motorRebased(m->getPosition());
+}
+
+void Model::holdAxis(int axisNumber)
+{
+    MotorAxisState& state = axisState(axisNumber);
+    if (state.hold != AxisHold::Free) {
+        return;
+    }
+    StepperMotor* m = motor(axisNumber);
+    m->setFree(false);
+    state.hold = AxisHold::Reholding;
+    const std::string label = axisLabel(axisNumber);
+    MGOLOG(fmt::format("{} held again at {:.4f}", label, m->getPosition()));
+    if (state.handPositionLost || !scale(axisNumber)->isAligned()) {
+        endRehold(axisNumber, false, "its scale lost its reading while it was free");
+        return;
+    }
+    // The driver is given a moment before the first step: ENA must be
+    // settled before step pulses (and a closed-loop driver may need longer)
+    using Clock = std::chrono::steady_clock;
+    static constexpr auto ENABLE_SETTLE = std::chrono::milliseconds(250);
+    // Settling ends within AxisNScaleMaxSettleMs, but a reading which was
+    // jumping about isn't steady until it stays put: so it's given up on
+    // after this
+    static constexpr auto STEADY_TIMEOUT = std::chrono::seconds(10);
+    const Clock::time_point heldAt = Clock::now();
+    const double oldSpeed = m->getSpeed();
+    struct Progress {
+        int settlesBefore { 0 };
+        Clock::time_point movedAt;
+        bool rebased { false };
+        std::string why { "stopped" };
+    };
+    auto progress = std::make_shared<Progress>();
+    std::vector<MotionSequence::Step> steps;
+    steps.push_back({ [] {}, [heldAt] { return Clock::now() - heldAt >= ENABLE_SETTLE; } });
+    // Taking up the backlash. The handle was last turned one way, so the
+    // slack is all the other: taking it up that way, the motor turns through
+    // it, and the table hardly moves (a step), leaving the slack taken up on
+    // a known side. If that was wrong (or the handle wasn't seen turning),
+    // the table moves by up to the backlash, but the slack is still taken up.
+    // As at start-up when the handle wasn't seen
+    steps.push_back({ [this, axisNumber, m, progress] {
+                         const int direction = axisState(axisNumber).handDirection != 0
+                             ? -axisState(axisNumber).handDirection
+                             : 1;
+                         const unsigned int backlash = m->getBacklashCompensation();
+                         // (As if taken up the other way, so all of it is taken up now)
+                         m->setBacklashCompensation(backlash, direction > 0 ? 0 : backlash);
+                         m->setSpeed(m_config.readDouble(
+                             fmt::format("Axis{}SpeedPreset1", axisNumber), 20.0));
+                         progress->settlesBefore = scale(axisNumber)->settleCount();
+                         progress->movedAt = Clock::now();
+                         MGOLOG(
+                             fmt::format(
+                                 "{}: taking up the backlash ({} steps) {}",
+                                 axisLabel(axisNumber),
+                                 backlash,
+                                 direction > 0 ? "upwards" : "downwards"));
+                         m->goToStep(m->getCurrentStep() + direction);
+                     },
+                      [m] { return !m->isRunning(); } });
+    // Then, once the scale has settled after it, the position is the scale's
+    steps.push_back({ [] {},
+                      [this, axisNumber, progress] {
+                          const AxisScale* sc = scale(axisNumber);
+                          if (sc->settleCount() > progress->settlesBefore && sc->isSteady()) {
+                              return true;
+                          }
+                          if (Clock::now() - progress->movedAt >= STEADY_TIMEOUT) {
+                              progress->why = "its scale's reading didn't settle";
+                              return true;
+                          }
+                          if (!sc->hasReading()) {
+                              progress->why = "its scale lost its reading";
+                              return true;
+                          }
+                          return false;
+                      } });
+    steps.push_back({ [this, axisNumber, progress] {
+                         if (scale(axisNumber)->isSteady()) {
+                             rebaseFromScale(axisNumber, "re-based after being held again");
+                             progress->rebased = true;
+                         }
+                     },
+                      {} });
+    m_motionSequence.start(std::move(steps), [this, axisNumber, m, oldSpeed, progress] {
+        m->setSpeed(oldSpeed);
+        endRehold(axisNumber, progress->rebased, progress->why);
+    });
+}
+
+void Model::endRehold(int axisNumber, bool rebased, const std::string& why)
+{
+    MotorAxisState& state = axisState(axisNumber);
+    const std::string label = axisLabel(axisNumber);
+    if (rebased) {
+        state.hold = AxisHold::Held;
+        scale(axisNumber)->setFree(false);
+        MGOLOG(fmt::format("{} is held again, at {:.4f}", label, motor(axisNumber)->getPosition()));
+        return;
+    }
+    // (The scale stays free: its reading isn't compared with the motor, nor
+    // lined up with it, until the position is found)
+    state.hold = AxisHold::PositionUnknown;
+    MGOLOG(
+        fmt::format(
+            "*** Warning *** {} is held again, but its position wasn't found from its scale ({}): "
+            "it's unknown until {}",
+            label,
+            why,
+            state.handPositionLost ? "zeroed or set" : "re-based, zeroed or set"));
+}
+
+void Model::axisPositionFound(int axisNumber)
+{
+    MotorAxisState& state = axisState(axisNumber);
+    // (Zeroed or set while free: its scale is lined up with the new
+    // position, so the position can be found from it again)
+    if (state.hold == AxisHold::Free) {
+        state.handPositionLost = false;
+        state.handRefMm.reset();
+        return;
+    }
+    if (state.hold != AxisHold::PositionUnknown) {
+        return;
+    }
+    state.hold = AxisHold::Held;
+    state.handPositionLost = false;
+    if (AxisScale* sc = scale(axisNumber)) {
+        sc->setFree(false);
+    }
+    MGOLOG(fmt::format("{}'s position is known again", axisLabel(axisNumber)));
+}
+
+#ifdef FAKE
+void Model::fakeTurnByHand(int axisNumber, double mm)
+{
+    if (FakeDroScale* fake = scaleState(axisNumber).fake) {
+        fake->turnByHand(mm);
+    }
+}
+#endif
 
 RotationDirection Model::getChuckRotationDirection() const
 {

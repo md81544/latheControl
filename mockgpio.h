@@ -25,6 +25,9 @@ struct MockGpioOptions {
     long rotaryEncoderDelayMicroseconds { 250 };
     // Resolution of the simulated linear scale
     long linearScaleAxis1StepsPerMm { 200 };
+    // True if the simulated linear scale counts down as the motor's position
+    // goes up (as Axis1ScaleReversed says the real one does)
+    bool linearScaleAxis1Reversed { false };
 };
 
 class MockGpio final : public IGpio {
@@ -91,6 +94,10 @@ public:
 
     void setEnablePin(int motor, PinState state) override
     {
+        if (motor >= 0 && motor < static_cast<int>(m_enablePinStates.size())) {
+            m_enablePinStates[motor] = state;
+            ++m_enablePinWrites[motor];
+        }
         if (state == PinState::high) {
             print() << "Setting enable pin HIGH for motor " << motor << "\n";
         } else {
@@ -129,6 +136,17 @@ public:
         }
     }
 
+    // Mock-only: the level last written to a motor's enable pin, and how many
+    // times it has been written (0 if never)
+    PinState enablePinState(int motor) const
+    {
+        return m_enablePinStates.at(motor);
+    }
+    int enablePinWrites(int motor) const
+    {
+        return m_enablePinWrites.at(motor);
+    }
+
     // Changes the delay between the simulated rotary encoder's pulses (i.e.
     // the spindle's speed) while it runs
     void setRotaryEncoderDelayMicroseconds(long delay)
@@ -146,7 +164,8 @@ public:
 
     void scaleGoToPositionMm(double mm) override
     {
-        m_targetPosition = mm * m_options.linearScaleAxis1StepsPerMm;
+        m_targetPosition = mm * m_options.linearScaleAxis1StepsPerMm
+            * (m_options.linearScaleAxis1Reversed ? -1 : 1);
     }
 
     void scaleSetSpeedStepsPerSec(double speed) override
@@ -343,6 +362,10 @@ public:
 private:
     // Simulated input pin levels (atomic, as read from motor threads)
     std::array<std::atomic<bool>, 64> m_inputPinHigh;
+    // See enablePinState() (written from the UI thread only)
+    std::array<PinState, 8> m_enablePinStates { PinState::low, PinState::low, PinState::low,
+        PinState::low, PinState::low, PinState::low, PinState::low, PinState::low };
+    std::array<int, 8> m_enablePinWrites {};
     std::atomic<bool> m_terminateRotary { false };
     std::atomic<bool> m_terminateScale { false };
     std::atomic<double> m_targetPosition { 0.0 };

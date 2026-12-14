@@ -17,6 +17,10 @@ notes.
   window with a dialog open. → [Controller on the event loop](#controller-on-the-event-loop)
 - At start-up each axis moves by its backlash, and the first move after
   starting is right. → [Using the mill scales](#using-the-mill-scales)
+- Measuring the backlash at several positions, then setting it from them:
+  written to the config file (one line, with a note, and a .bak) and used
+  at once. Then measure again: the shortfall should be within a count or
+  two. → [Using the mill scales](#using-the-mill-scales)
 - Copying, cutting and pasting memory slots (Ctrl+C/X/V, alone or after an
   axis key), and Ctrl+Z to undo. Check that Ctrl reaches the program on the
   Pis' keyboards (the desktop mustn't take any of them first).
@@ -136,15 +140,9 @@ notes.
   → [Rapid speed units](#rapid-speed-units)
 - **Ask before the start-up backlash take-up**, with a take-up direction
   per axis in the config. → [Start-up backlash take-up](#start-up-backlash-take-up)
-- Enable pins: wired on the mill, but maybe not needed (scale re-basing
-  may make freeing X for its handle unnecessary). If done, an empty setting
-  means no pin, so a config left at `0` can't drive GPIO0.
-  → [Enable pins](#enable-pins)
 - Driver alarms: wire the HSS57's ALM, find its active level, recover by
   toggling ENA then re-basing from the scale; a simulated alarm pin in the
   mock GPIO. → [Driver alarms](#driver-alarms)
-- Limit switches: wire them on the mill (GPIO2) and test at rapid speed,
-  the dialog, and moving off a switch. → [Limit switches](#limit-switches)
 - Something to keep the carriage within set points (switches, or position
   checks in software); a warning when the chuck runs in reverse (now only
   the `n:` label turns red).
@@ -174,8 +172,8 @@ notes.
   scale destroyed clears the other's callbacks and leaves its own (the
   mock only simulates axis 1's). Needed before the lathe's X scale.
   → [The lathe Z scale](#the-lathe-z-scale)
-- The backlash measurement logs the scale's raw count and says where on
-  the table it measured (for a survey). → [Using the mill scales](#using-the-mill-scales)
+- The backlash measurement logs the scale's raw count (it now says where
+  it measured). → [Using the mill scales](#using-the-mill-scales)
 - Full quadrature decoding for the spindle encoder (only A's rising edges
   are counted now; four times the pulses affects the rpm and angle sums).
 - Zeroing the chuck's angle (an offset in what's shown).
@@ -1808,13 +1806,35 @@ notes.
 #### Enable pins
 
 - Support the enable pin for each motor
-    - **Not used yet:** `Axis1GpioEnablePin` and `Axis2GpioEnablePin` are
-      read and passed to the GPIO layer, but nothing calls
-      `setEnablePin()`, so the pins are never driven. Both configs set them
-      to `0`, which is only harmless because of that: GPIO0 is a real pin
-      (the HAT ID EEPROM's data line). When this is done, an empty setting
-      (as `LimitSwitchPin` uses) should mean "no enable pin", so a config
-      left at `0` can't start driving GPIO0
+    - **Done (14 Dec 2026), and tried on the mill the same day, where it
+      all worked:** freeing an axis
+      to turn it by hand (its leader then F6, or the menu's System
+      category; see README.md). The use found for it: with a dial
+      indicator on the work, it's far easier to wind X's handle than to
+      nudge. Only for an axis with an enable pin and a scale. While free,
+      the position follows the scale (so zero, set, halve and memorise
+      work as on a DRO), and moves are refused; held again, the backlash
+      is taken up against the way the handle was last turned (so the table
+      hardly moves), then the axis is re-based from its scale, keeping the
+      memory slots and current feature. If that can't be done, the
+      position is unknown, and moves are refused until it's re-based,
+      zeroed or set. The pins are driven to hold from start-up and on quit.
+      An empty `Axis1GpioEnablePin` means no pin, and `0` is ignored with a
+      warning (GPIO0 is the HAT ID EEPROM's data line); lc.cfg's are now
+      empty, and lc_mill.cfg's are 11 (X) and 16 (A, driven to hold only,
+      as it has no scale). `Axis1GpioEnablePinFreeLevel` (high by default)
+      is the level which frees it
+    - **Tried on the mill (14 Dec 2026), all as below:** (1) with lc running, A and X hold as before
+      (the pins are now driven low, rather than left as inputs). (2) `X F6`:
+      X's handwheel should turn freely; if it's only partly slack, 3.3V
+      isn't driving the opto hard enough (a transistor or 5V buffer, not
+      code). (3) Wind it: X's read-out should follow. (4) `X F6` again: the
+      table should hardly move (watch the indicator), lc.log should show
+      "taking up the backlash" then "re-based after being held again", and
+      a go-to a memory slot should land where it did before freeing.
+      Whether the driver needs longer than the 250 ms lc waits after ENA
+      before stepping (the HSS57 and DM-series specs ask for less) also
+      shows here: a short first move
     - **Mill wiring (planned 18 Nov 2026, while fitting its Pi 4):** ENA
       for Axis1 (the table's X) on GPIO11 and for Axis2 (the rotary table,
       A) on GPIO16, ready for when the program drives them. GPIO11 is
@@ -1838,21 +1858,21 @@ notes.
       `pigs w 16 1` with pigpiod running), and the handwheel should turn
       freely. If it only goes partly slack, 3.3V isn't driving the opto
       hard enough, and it needs a transistor or a 5V buffer, not code
-    - **Whether it's needed at all (10 Dec 2026, undecided):** the reason
-      to free a motor is to move the axis by hand. X still has a handle on
-      the far end of its lead screw, but X's scale re-basing may make that
-      unnecessary, so the user isn't convinced enable pins will ever be
-      needed; no code for now. The other use is clearing a driver alarm by
+    - **Whether it's needed at all (10 Dec 2026; decided 14 Dec 2026):**
+      the reason to free a motor is to move the axis by hand. X still has a
+      handle on the far end of its lead screw. At first it seemed X's scale
+      re-basing might make that unnecessary, but using a dial indicator on
+      a part showed the handle is far easier (see Done, above). The other use is clearing a driver alarm by
       toggling ENA (see Driver alarms), which only matters for a
       closed-loop driver like the lathe's Z
-    - **If it's done, the catches:** while a motor is free, lc's step count
-      no longer matches the axis, so its position must be treated as
-      unknown until re-zeroed or set (X can re-base from its scale; A has
-      no encoder). An open-loop driver re-enabled snaps the motor to its
-      current phase, which can move it by up to about a full step (about
-      0.025° at A's table, 5° per motor rev). And after a hand move, lc
-      doesn't know which side of the backlash the axis is on, so the first
-      move needs to take it up, as after a re-zero
+    - **The catches (dealt with as in Done, above):** while a motor is
+      free, lc's step count no longer matches the axis (X follows its
+      scale; A has no encoder, so can't be freed). An open-loop driver
+      re-enabled snaps the motor to its current phase: the pattern repeats
+      every 4 full steps, so it can move by up to about 2 full steps either
+      way (on X, about 0.0125 mm at the screw; the re-base after the take-up
+      covers it). And after a hand move, lc doesn't know which side of the
+      backlash the axis is on, so it's taken up before the re-base
 
 #### Driver alarms
 
@@ -1925,9 +1945,10 @@ notes.
     - Active high by default, for normally-closed switches in series to
       GND: a broken wire or unplugged socket also stops the motors.
     - Needs stepperControl's next release (with `setLimitPin()`).
-    - **To test** on the machine, along with the enable and alarm pins:
-      that a switch stops the motors at rapid speed, the dialog, and moving
-      off the switch after clearing.
+    - **Tested on the mill (13 Dec 2026):** a switch on GPIO2 worked
+      perfectly; even at rapid speed the motors appeared to stop
+      immediately. The dialog, and moving off the switch after clearing
+      the stop, worked as expected.
     - **Mill wiring (planned 18 Nov 2026, while fitting its Pi 4):** the
       limit switches on GPIO2 (`LimitSwitchPin = 2`,
       `LimitSwitchActiveLevel = high`). GPIO2 is I2C's SDA, so it has a
@@ -2912,6 +2933,35 @@ notes.
       tell them apart: measure at the left, middle and right as before,
       then ease the gibs a little and measure again. Tight gibs may also
       bring back the stalls near the ends of the table
+    - **Done (14 Dec 2026), not yet tried on the machine: measuring along
+      the axis, and setting the compensation.** As the backlash changed so
+      much with the rebuild (and work on the lathe will change its Z's), to
+      check it regularly. Each finished measurement is a position in a
+      survey (`BacklashSurvey`, backlash.*): the dialog afterwards offers
+      to measure at another position (the operator moves the axis, then
+      chooses the menu command again), to discard that one if it varied by
+      more than three counts, or to finish. Finishing sets the compensation
+      to the mean of the positions (the default), or the smallest (the
+      conservative choice: where the real backlash is less than the
+      compensation, the table goes further than the motor on a reversal,
+      e.g. into a pocket's wall; where it's more, it falls short, which
+      re-basing and finishing on the scale take care of), or leaves it.
+      Before changing it, a dialog warns of a change of more than half, or
+      if the table could then be further from the motor after a reversal
+      than `Axis1ScaleWarnMm`, or within 0.1 mm of `Axis1ScaleApproachMm`
+      (the margin it was chosen with). The value goes in the config file
+      (`updateConfigFile()`, configreader.*): only its line changes, with a
+      comment above (`# Axis1BacklashCompensationSteps: <date>, measured
+      ...`, replaced by the next change), keeping the old file as .bak and
+      writing the new one alongside and renaming it over (`writeFileSafely()`,
+      safefile.*, which the tool library now shares). And it's used at once:
+      `StepperMotor::resizeBacklashCompensation()` keeps the slack on the
+      side it's taken up, so nothing moves and the position stays right
+      (the measurement ends with it taken up a known way). Every finished
+      survey goes in backlash_history.csv beside the config file. Esc keeps
+      the survey, and "Finish measuring X's backlash" in the menu comes
+      back to it. Measure again afterwards to check: the shortfall each way
+      should be within a count or two
     - **Done (14 Nov 2026): watching the scale at rest too.** The user saw
       TouchDRO wander a few tens of microns after X had stopped, while
       lc's re-based position stayed put, as it only re-based once per

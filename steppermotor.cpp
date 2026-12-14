@@ -107,6 +107,7 @@ StepperMotor::StepperMotor(
     if (m_rampingSpeed == 0.0) {
         m_useRamping = false;
     }
+    m_enablePin = enablePin;
     m_motorNumber = m_gpio.addMotor(stepPin, reversePin, enablePin);
     // Ensure we start off with the right direction
     m_gpio.setReversePin(
@@ -294,6 +295,12 @@ StepperMotor::~StepperMotor()
     }
     m_wake.notify_all();
     m_thread.join();
+    // (Never leave a motor free: see setEnableFreeLevel())
+    if (m_enableConfigured) {
+        m_gpio.setEnablePin(
+            m_motorNumber,
+            m_enableFreeLevel == PinState::high ? PinState::low : PinState::high);
+    }
 }
 
 void StepperMotor::goToStep(long step, bool noLock)
@@ -312,8 +319,9 @@ void StepperMotor::goToStep(long step, bool noLock)
         // step location.
         return;
     }
-    if (m_faulted) {
-        // The driver is in alarm, so we mustn't move. See setAlarmPin()
+    if (m_faulted || m_free) {
+        // The driver is in alarm, so we mustn't move (see setAlarmPin()), or
+        // the motor has been freed (see setFree())
         return;
     }
     if (m_currentReportedStep == step) {
@@ -496,6 +504,28 @@ void StepperMotor::setBacklashCompensation(unsigned int compensation, unsigned i
     }
 }
 
+void StepperMotor::resizeBacklashCompensation(unsigned int steps)
+{
+    std::lock_guard lock(m_mtx);
+    if (m_backlashSize == 0) {
+        // (There was none: the slack is on the side the last move went)
+        m_backlashPosition = m_direction == Direction::forward ? steps : 0;
+    } else if (m_backlashPosition == m_backlashSize) {
+        // Taken up moving positively
+        m_backlashPosition = steps;
+    } else {
+        // Taken up moving negatively (0), or part way: nearer that side
+        m_backlashPosition = std::min(m_backlashPosition, steps);
+    }
+    m_backlashSize = steps;
+}
+
+unsigned int StepperMotor::getBacklashCompensation() const
+{
+    std::lock_guard lock(m_mtx);
+    return m_backlashSize;
+}
+
 void StepperMotor::setBacklashTakeUpSpeed(double speed)
 {
     const double rpm
@@ -631,7 +661,8 @@ void StepperMotor::synchroniseOff()
 void StepperMotor::followTo(long endStep, std::function<long()> targetStep)
 {
     std::lock_guard lock(m_mtx);
-    if (m_busy || m_faulted || m_currentReportedStep == endStep || limitTrippedBeforeMove()) {
+    if (m_busy || m_faulted || m_free || m_currentReportedStep == endStep
+        || limitTrippedBeforeMove()) {
         return;
     }
     m_followTarget = std::move(targetStep);
@@ -831,7 +862,53 @@ bool StepperMotor::limitTrippedBeforeMove()
 
 bool StepperMotor::isBlocked() const
 {
-    return m_faulted || m_limitTripped;
+    return m_faulted || m_free || m_limitTripped;
+}
+
+void StepperMotor::setEnableFreeLevel(PinState freeLevel)
+{
+    std::lock_guard lock(m_mtx);
+    if (m_enablePin < 0) {
+        return;
+    }
+    m_enableFreeLevel = freeLevel;
+    m_enableConfigured = true;
+    m_gpio.setEnablePin(
+        m_motorNumber,
+        m_free ? freeLevel : (freeLevel == PinState::high ? PinState::low : PinState::high));
+}
+
+bool StepperMotor::hasEnablePin() const
+{
+    return m_enableConfigured;
+}
+
+void StepperMotor::setFree(bool free)
+{
+    if (!m_enableConfigured) {
+        return;
+    }
+    if (free) {
+        // (Stopped first, so it isn't stepping when the driver lets go)
+        stop();
+    }
+    std::lock_guard lock(m_mtx);
+    m_free = free;
+    if (free) {
+        m_targetStep = long(m_currentReportedStep);
+        m_busy = false;
+        m_following = false;
+    }
+    m_gpio.setEnablePin(
+        m_motorNumber,
+        free ? m_enableFreeLevel
+             : (m_enableFreeLevel == PinState::high ? PinState::low : PinState::high));
+    m_wake.notify_all();
+}
+
+bool StepperMotor::isFree() const
+{
+    return m_free;
 }
 
 void StepperMotor::synchronise()

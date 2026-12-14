@@ -114,6 +114,11 @@ void AxisScale::update(double motorMm, bool motorRunning, double motorSpeed, Clo
             }
             return;
         }
+        if (m_free) {
+            startSettling(*counts, now);
+            m_changedAtRest = true;
+            return;
+        }
         checkForMisread(*counts);
         MGOLOG(
             fmt::format(
@@ -137,7 +142,7 @@ void AxisScale::update(double motorMm, bool motorRunning, double motorSpeed, Clo
         m_jumpCounts = *counts;
         m_lastJumpAt = now;
     }
-    if (m_changedAtRest) {
+    if (m_changedAtRest && !m_free) {
         checkForMisread(*counts);
     }
     const bool steady = now - m_lastChangeAt >= m_settings.settleTime;
@@ -323,6 +328,11 @@ void AxisScale::realign()
     m_motorHistory.clear();
     // (The motor's position changes, e.g. when zeroed, without it moving)
     m_lastMotorMm.reset();
+}
+
+void AxisScale::setFree(bool free)
+{
+    m_free = free;
 }
 
 bool AxisScale::hasReading() const

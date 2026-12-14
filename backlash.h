@@ -63,4 +63,30 @@ private:
     std::vector<std::pair<double, double>> m_readings;
 };
 
+// The backlash measured at several places along the axis (it varies along a
+// lead screw: 0.31 to 0.45 mm along the mill's X, Nov 2026), so as to choose
+// one compensation for all of it. Each place is a whole BacklashMeasurement;
+// the operator moves the axis between them
+class BacklashSurvey {
+public:
+    struct Position {
+        // Where it was measured (the motor's position as it started)
+        double atMm { 0.0 };
+        BacklashMeasurement::Result result;
+    };
+
+    void add(double atMm, const BacklashMeasurement::Result& result);
+    // Forgets the last one added (e.g. it varied too much to trust)
+    void discardLast();
+    const std::vector<Position>& positions() const;
+    bool empty() const;
+    // Of each position's backlashMm(): there must be at least one position
+    double meanMm() const;
+    double smallestMm() const;
+    double largestMm() const;
+
+private:
+    std::vector<Position> m_positions;
+};
+
 } // namespace mgo

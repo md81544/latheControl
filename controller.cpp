@@ -249,8 +249,140 @@ void Controller::confirmMeasureBacklash()
               direction > 0 ? "right" : "left"),
           "Make sure the tool is clear of the work, and nothing is in the way.",
           "It compares each move with the scale, so takes about 20 seconds.",
-          "Space stops it." },
+          "Space stops it.",
+          "",
+          m_model->axis1BacklashSurvey()
+              ? fmt::format(
+                    "This is position {} along {} (each is kept, until you finish).",
+                    m_model->axis1BacklashSurvey()->positions().size() + 1,
+                    label)
+              : fmt::format(
+                    "Afterwards, you can move {} and measure again, to measure it along {}.",
+                    label,
+                    label) },
         [this]() { m_model->axis1MeasureBacklash(); });
+}
+
+void Controller::chooseBacklashNext(std::vector<std::string> lines, bool justMeasured)
+{
+    const std::string label = m_model->axisLabel(1);
+    const auto& survey = m_model->axis1BacklashSurvey();
+    if (!survey || survey->empty()) {
+        return;
+    }
+    enum class Next { Again, Discard, Mean, Smallest, Leave };
+    std::vector<Next> choices { Next::Again };
+    std::vector<std::string> items {
+        fmt::format("Measure at another position (move {} there first)", label)
+    };
+    if (justMeasured && m_model->isRoughBacklashMeasurement(survey->positions().back().result)) {
+        choices.push_back(Next::Discard);
+        items.push_back("Discard that measurement (it varied a lot)");
+    }
+    const long current = m_model->axis1BacklashCompensationSteps();
+    const long mean = m_model->axis1BacklashStepsFor(survey->meanMm());
+    const long smallest = m_model->axis1BacklashStepsFor(survey->smallestMm());
+    const bool several = survey->positions().size() > 1;
+    choices.push_back(Next::Mean);
+    items.push_back(
+        fmt::format(
+            "Finish: set it to {}{} steps{}",
+            several ? "the mean, " : "",
+            mean,
+            mean == current ? " (as now)" : ""));
+    if (several && smallest != mean) {
+        choices.push_back(Next::Smallest);
+        items.push_back(
+            fmt::format(
+                "Finish: set it to the smallest, {} steps (less overshoot){}",
+                smallest,
+                smallest == current ? " (as now)" : ""));
+    }
+    choices.push_back(Next::Leave);
+    items.push_back(fmt::format("Finish: leave it at {} steps", current));
+    lines.push_back("");
+    lines.push_back(
+        fmt::format(
+            "(To measure again, move {}, then choose Measure {}'s backlash from the menu.",
+            label,
+            label));
+    lines.push_back("Esc keeps the measurements: the menu can finish later.)");
+    listPicker(
+        fmt::format("{}'s backlash", label),
+        std::move(items),
+        [this, choices, mean, smallest](std::optional<std::size_t> picked) {
+            if (!picked) {
+                return;
+            }
+            switch (choices.at(*picked)) {
+                case Next::Again:
+                    break;
+                case Next::Discard:
+                    m_model->discardLastAxis1BacklashPosition();
+                    if (m_model->axis1BacklashSurvey()
+                        && !m_model->axis1BacklashSurvey()->empty()) {
+                        chooseBacklashNext(m_model->axis1BacklashSurveyLines(), false);
+                    }
+                    break;
+                case Next::Mean:
+                    confirmBacklashChange(mean, "mean");
+                    break;
+                case Next::Smallest:
+                    confirmBacklashChange(smallest, "smallest");
+                    break;
+                case Next::Leave:
+                    // (So it's still recorded in the history)
+                    if (const auto failed = m_model->finishAxis1BacklashSurvey(std::nullopt, "")) {
+                        pressAnyKey("Backlash measurement", { *failed }, []() { });
+                    }
+                    break;
+            }
+        },
+        std::move(lines));
+}
+
+void Controller::confirmBacklashChange(long steps, std::string choice)
+{
+    const std::string label = m_model->axisLabel(1);
+    const long current = m_model->axis1BacklashCompensationSteps();
+    const std::string file = m_model->config().fileName();
+    std::vector<std::string> lines {
+        fmt::format("Axis1BacklashCompensationSteps: {} to {} steps.", current, steps)
+    };
+    if (file.empty()) {
+        lines.push_back("It's used straight away (there's no config file to write).");
+    } else {
+        lines.push_back(fmt::format("It's used straight away, and written to {}", file));
+        lines.push_back(fmt::format("(the old one kept as {}.bak).", file));
+    }
+    if (auto warnings = m_model->axis1BacklashChangeWarnings(steps); !warnings.empty()) {
+        lines.push_back("");
+        for (auto& w : warnings) {
+            lines.push_back(std::move(w));
+        }
+    }
+    m_model->stopAllMotors();
+    m_view->openInput(
+        Input::Type::OkCancel,
+        fmt::format("Set {}'s backlash compensation", label),
+        std::move(lines),
+        [this, steps, choice, label](const Input::Return& rc) {
+            if (rc.cancelled) {
+                chooseBacklashNext(m_model->axis1BacklashSurveyLines(), false);
+                return;
+            }
+            if (const auto failed = m_model->finishAxis1BacklashSurvey(steps, choice)) {
+                pressAnyKey(
+                    fmt::format("{}'s backlash compensation wasn't changed", label),
+                    { *failed, "", "The measurements are kept: the menu can finish again." },
+                    []() { });
+                return;
+            }
+            pressAnyKey(
+                fmt::format("{}'s backlash compensation", label),
+                { fmt::format("It's {} steps now.", steps) },
+                []() { });
+        });
 }
 
 void Controller::checkScaleMismatch()
@@ -419,8 +551,7 @@ void Controller::showBacklashReport()
         return;
     }
     if (auto report = m_model->takeBacklashReport()) {
-        pressAnyKey(
-            fmt::format("{}'s backlash", m_model->axisLabel(1)), std::move(*report), []() { });
+        chooseBacklashNext(std::move(*report), true);
     }
 }
 
@@ -1736,6 +1867,16 @@ void Controller::processKey(int t)
                     }
                     break;
                 }
+            case key::a1_F6: // free axis 1 (or hold it again)
+                {
+                    m_model->toggleAxisFree(1);
+                    break;
+                }
+            case key::a2_F6: // free axis 2 (or hold it again)
+                {
+                    m_model->toggleAxisFree(2);
+                    break;
+                }
             case key::clearLimitTrip:
                 {
                     m_model->clearLimitSwitchTrip();
@@ -1749,6 +1890,11 @@ void Controller::processKey(int t)
             case key::measureAxis1Backlash:
                 {
                     confirmMeasureBacklash();
+                    break;
+                }
+            case key::finishAxis1Backlash:
+                {
+                    chooseBacklashNext(m_model->axis1BacklashSurveyLines(), false);
                     break;
                 }
             case key::a2_k: // lock axis 2
@@ -1895,13 +2041,14 @@ calc::Context Controller::positionCalculator(int axisNumber) const
 void Controller::listPicker(
     std::string_view prompt,
     std::vector<std::string> listItems,
-    std::function<void(std::optional<std::size_t>)> onDone)
+    std::function<void(std::optional<std::size_t>)> onDone,
+    std::vector<std::string> additionalText)
 {
     m_model->stopAllMotors();
     m_view->openInput(
         Input::Type::ListPicker,
         prompt,
-        {},
+        std::move(additionalText),
         [onDone = std::move(onDone)](const Input::Return& rc) { onDone(rc.pickedItem); },
         "",
         std::move(listItems));

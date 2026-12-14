@@ -67,6 +67,8 @@ int main(int argc, char* argv[])
                 = config.readLong("MockRotaryEncoderDelayMicroseconds", 250);
             mockOptions.linearScaleAxis1StepsPerMm
                 = std::lround(config.readDouble("Axis1ScaleCountsPerMm", 200.0));
+            mockOptions.linearScaleAxis1Reversed
+                = config.readBool("Axis1ScaleReversed", false);
             mgo::MockGpio gpio(false, mockOptions);
         #else
             mgo::Gpio gpio;

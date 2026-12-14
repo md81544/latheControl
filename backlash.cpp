@@ -82,4 +82,53 @@ BacklashMeasurement::Result BacklashMeasurement::result() const
     return result;
 }
 
+void BacklashSurvey::add(double atMm, const BacklashMeasurement::Result& result)
+{
+    m_positions.push_back(Position { .atMm = atMm, .result = result });
+}
+
+void BacklashSurvey::discardLast()
+{
+    if (!m_positions.empty()) {
+        m_positions.pop_back();
+    }
+}
+
+const std::vector<BacklashSurvey::Position>& BacklashSurvey::positions() const
+{
+    return m_positions;
+}
+
+bool BacklashSurvey::empty() const
+{
+    return m_positions.empty();
+}
+
+double BacklashSurvey::meanMm() const
+{
+    double total = 0.0;
+    for (const auto& p : m_positions) {
+        total += p.result.backlashMm();
+    }
+    return total / static_cast<double>(m_positions.size());
+}
+
+double BacklashSurvey::smallestMm() const
+{
+    double smallest = m_positions.at(0).result.backlashMm();
+    for (const auto& p : m_positions) {
+        smallest = std::min(smallest, p.result.backlashMm());
+    }
+    return smallest;
+}
+
+double BacklashSurvey::largestMm() const
+{
+    double largest = m_positions.at(0).result.backlashMm();
+    for (const auto& p : m_positions) {
+        largest = std::max(largest, p.result.backlashMm());
+    }
+    return largest;
+}
+
 } // namespace mgo

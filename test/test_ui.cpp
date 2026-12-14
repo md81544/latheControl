@@ -15,6 +15,8 @@
 #include "tapers.h"
 #include "view_qt.h"
 
+#include <fmt/format.h>
+
 #include <QApplication>
 #include <QFile>
 #include <QFontDatabase>
@@ -194,6 +196,11 @@ public:
     {
         const auto it = m_values.find(key);
         return it == m_values.end() ? defaultValue : it->second == "true";
+    }
+
+    void set(const std::string& key, const std::string& value) override
+    {
+        m_values[key] = value;
     }
 
 private:
@@ -638,6 +645,34 @@ TEST_CASE("UI: list picker")
         std::vector<std::string> { "zero", "one", "two", "three", "four" });
     REQUIRE(!rc.cancelled);
     REQUIRE(rc.pickedItem == 2);
+}
+
+TEST_CASE("UI: list picker with text above the list")
+{
+    // (As the backlash measurement's results, above what to do next)
+    TestModel tm;
+    mgo::ViewQt view;
+    view.initialise(tm.model);
+
+    QStringList shown;
+    whenDialogShows([&shown](QWidget* dialog) {
+        for (const auto* label : dialog->findChildren<QLabel*>()) {
+            shown << label->text();
+        }
+        QWidget* input = inputWidget(dialog);
+        QTest::keyClick(input, Qt::Key_Down);
+        QTest::keyClick(input, Qt::Key_Return);
+    });
+    const auto rc = getInput(
+        view,
+        mgo::Input::Type::ListPicker,
+        "X's backlash",
+        { "At 0.00 mm, X's backlash is 0.452 mm, which is 1446 steps." },
+        "",
+        std::vector<std::string> { "Measure at another position", "Finish" });
+    REQUIRE(!rc.cancelled);
+    REQUIRE(rc.pickedItem == 1);
+    REQUIRE(shown.contains("At 0.00 mm, X's backlash is 0.452 mm, which is 1446 steps."));
 }
 
 TEST_CASE("UI: text dialog needs Alt for option hotkeys")
@@ -3041,6 +3076,135 @@ TEST_CASE("UI: measuring the backlash with a (simulated) scale")
     REQUIRE(!model.takeBacklashReport());
 }
 
+TEST_CASE("UI: measuring the backlash at two positions, and setting it")
+{
+    // The simulated table's backlash is 0.3mm (300 steps), and the
+    // compensation 0.2mm: so each reversal falls 0.1mm short
+    const auto dir = std::filesystem::temp_directory_path() / "lc_test_backlash_survey";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string path = (dir / "lc.cfg").string();
+    {
+        std::ofstream out(path);
+        out << "# Z's scale\n"
+               "Axis1Scale = serial\n"
+               "Axis1ScaleCountsPerMm = 100\n"
+               "Axis1ScaleSettleMs = 200\n"
+               "# Z's backlash\n"
+               "Axis1BacklashCompensationSteps = 200\n"
+               "Axis1FakeBacklashSteps = 300\n"
+               "Axis1SpeedPreset2 = 600\n";
+    }
+    const auto contents = [](const std::string& file) {
+        std::ifstream in(file);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    };
+    mgo::ConfigReader config(path);
+    mgo::MockGpio gpio { false };
+    mgo::Model model { gpio, config };
+    mgo::Controller controller(&model);
+    const auto runUntil = [&model](const std::function<bool()>& condition, int seconds) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+        while (!condition() && std::chrono::steady_clock::now() < deadline) {
+            model.checkStatus();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return condition();
+    };
+    // Measures where Z is, returning the report
+    const auto measure = [&] {
+        REQUIRE(runUntil([&model] { return model.canMeasureAxis1Backlash(); }, 5));
+        model.axis1MeasureBacklash();
+        std::optional<std::vector<std::string>> report;
+        REQUIRE(runUntil(
+            [&] {
+                if (!report) {
+                    report = model.takeBacklashReport();
+                }
+                return report.has_value();
+            },
+            20));
+        return *report;
+    };
+    const auto stopped = [&model] {
+        return !model.isMotorRunning(1) && !model.isMotionSequenceRunning();
+    };
+    REQUIRE(!model.axis1BacklashSurvey());
+    REQUIRE(model.axis1BacklashCompensationSteps() == 200);
+
+    auto report = measure();
+    REQUIRE(model.axis1BacklashSurvey());
+    REQUIRE(model.axis1BacklashSurvey()->positions().size() == 1);
+    // (Within a count of the scale, 10 steps)
+    REQUIRE(
+        model.axis1BacklashStepsFor(model.axis1BacklashSurvey()->meanMm())
+        == Approx(300).margin(10));
+    INFO(report.front());
+    REQUIRE(report.front().starts_with("At 0.00 mm, Z's backlash is 0.30"));
+    REQUIRE(
+        std::find(
+            report.begin(), report.end(), "Axis1BacklashCompensationSteps is 200 now (0.200 mm).")
+        != report.end());
+
+    // Moved along, and measured again
+    model.axis1GoToStep(-5'000);
+    REQUIRE(runUntil(stopped, 10));
+    const double there = model.motorPosition(1);
+    REQUIRE(std::abs(there) == Approx(5.0));
+    report = measure();
+    REQUIRE(model.axis1BacklashSurvey()->positions().size() == 2);
+    REQUIRE(model.axis1BacklashSurvey()->positions()[1].atMm == Approx(there));
+    REQUIRE(
+        std::find_if(
+            report.begin(),
+            report.end(),
+            [](const std::string& line) { return line.starts_with("Measured at 2 positions"); })
+        != report.end());
+
+    // The warnings for a big change (and none for a small one: this config
+    // has no Axis1ScaleWarnMm or approach)
+    REQUIRE(model.axis1BacklashChangeWarnings(210).empty());
+    REQUIRE(!model.axis1BacklashChangeWarnings(400).empty());
+
+    // Set to the mean: in the file (with a note), and straight away
+    const long steps = model.axis1BacklashStepsFor(model.axis1BacklashSurvey()->meanMm());
+    REQUIRE(!model.finishAxis1BacklashSurvey(steps, "mean"));
+    REQUIRE(!model.axis1BacklashSurvey());
+    REQUIRE(model.axis1BacklashCompensationSteps() == steps);
+    const std::string written = contents(path);
+    INFO(written);
+    const auto has = [](const std::string& text, const std::string& part) {
+        return text.find(part) != std::string::npos;
+    };
+    REQUIRE(has(written, fmt::format("\nAxis1BacklashCompensationSteps = {}\n", steps)));
+    REQUIRE(has(written, "# Z's backlash\n# Axis1BacklashCompensationSteps: "));
+    REQUIRE(has(written, "measured with the scale at 2 positions"));
+    REQUIRE(has(written, "set to the mean\n"));
+    REQUIRE(has(contents(path + ".bak"), "Axis1BacklashCompensationSteps = 200\n"));
+    const std::string history = contents((dir / "backlash_history.csv").string());
+    INFO(history);
+    REQUIRE(history.starts_with("when,config,axis,steps_before,steps_after,choice,"));
+    REQUIRE(has(history, fmt::format(",lc.cfg,Z,200,{},mean,2,", steps)));
+
+    // The motor uses it now: measured again, a reversal no longer falls short
+    model.axis1GoToStep(0);
+    REQUIRE(runUntil(stopped, 10));
+    measure();
+    const auto& last = model.axis1BacklashSurvey()->positions().back().result;
+    REQUIRE(last.compensationMm == Approx(steps * 0.001));
+    REQUIRE(last.positiveShortfallMm == Approx(0.0).margin(0.015));
+    REQUIRE(last.negativeShortfallMm == Approx(0.0).margin(0.015));
+
+    // Left as it is: only the history changes
+    REQUIRE(!model.finishAxis1BacklashSurvey(std::nullopt, ""));
+    REQUIRE(model.axis1BacklashCompensationSteps() == steps);
+    REQUIRE(contents(path) == written);
+    REQUIRE(has(contents((dir / "backlash_history.csv").string()), ",unchanged,1,"));
+    std::filesystem::remove_all(dir);
+}
+
 namespace {
 
 // A model with a simulated serial scale on axis 1 (1 count = 0.01mm), and
@@ -4525,4 +4689,149 @@ TEST_CASE("UI: bolt holes with a depth on Z")
     controller.tick();
     snapshot(w, "bolt_holes_depth_mode");
     press(w, controller, Qt::Key_Space);
+}
+
+namespace {
+
+// Axis 1 with an enable pin (and a scale, as ScaleTestModel gives it), and
+// backlash, which the simulated table has too
+std::map<std::string, std::string> freeable(std::map<std::string, std::string> extra = {})
+{
+    extra.insert(
+        { { "Axis1GpioEnablePin", "11" },
+          { "Axis1BacklashCompensationSteps", "100" },
+          { "Axis1ScaleRebase", "true" },
+          { "Axis1ScaleWarnMm", "0.2" } });
+    return extra;
+}
+
+} // namespace
+
+TEST_CASE("UI: freeing axis 1 to turn it by hand, and holding it again (Z then F6)")
+{
+    ScaleTestModel t(freeable());
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    REQUIRE(t.model.canFreeAxis(1));
+    // Held from the start: the pin is driven, low (ENA's opto off)
+    REQUIRE(t.gpio.enablePinWrites(0) > 0);
+    REQUIRE(t.gpio.enablePinState(0) == mgo::PinState::low);
+    REQUIRE(t.runUntil([&] { return t.model.scaleIsSteady(1); }));
+    t.model.goToPosition(1, 1.0);
+    REQUIRE(t.runUntil([&] {
+        const auto d = t.model.scaleDifferenceMm(1);
+        return !t.model.isMotorRunning(1) && d && std::abs(*d) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    REQUIRE(std::ranges::any_of(mgo::buildCommands(t.config), [](const auto& c) {
+        return c.key == mgo::key::a1_F6;
+    }));
+
+    press(w, t.controller, Qt::Key_Z);
+    press(w, t.controller, Qt::Key_F6);
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Free);
+    REQUIRE(t.gpio.enablePinState(0) == mgo::PinState::high);
+    REQUIRE(t.model.axisStatus(1) == "FREE: turn by hand");
+    // Nothing may move it meanwhile
+    t.model.goToPosition(1, 2.0);
+    REQUIRE(!t.model.isMotorRunning(1));
+    REQUIRE(t.model.getWarning() == "Z is free: hold it again first");
+
+    // Its position follows the handle, the way the last move went (so no
+    // slack to take up first)...
+    t.model.fakeTurnByHand(1, 2.5);
+    REQUIRE(t.runUntil([&] { return std::abs(t.model.motorPosition(1) - 3.5) < 0.011; }));
+    // ...and back, taking up the slack (0.1 mm) first
+    t.model.fakeTurnByHand(1, -0.5);
+    REQUIRE(t.runUntil([&] {
+        return std::abs(t.model.motorPosition(1) - 3.1) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    // (A hand move is neither a misread nor a mismatch)
+    REQUIRE(!t.model.anyScaleMismatch());
+    REQUIRE(!t.model.scaleMisreadJumpMm(1));
+
+    // Held again: the backlash is taken up the other way to the handle's
+    // last turn, so the table hardly moves (a step), and the position is the
+    // scale's. (The simulated table's position is its own, not the scale's)
+    const double tableBefore = t.model.fakeScale(1)->tableMm();
+    press(w, t.controller, Qt::Key_Z);
+    press(w, t.controller, Qt::Key_F6);
+    REQUIRE(t.gpio.enablePinState(0) == mgo::PinState::low);
+    REQUIRE(t.runUntil([&] { return t.model.axisHold(1) == mgo::Model::AxisHold::Held; }));
+    REQUIRE(t.model.fakeScale(1)->tableMm() == Approx(tableBefore).margin(0.002));
+    REQUIRE(t.model.motorPosition(1) == Approx(3.1).margin(0.011));
+    REQUIRE(t.model.getFaultMessage().empty());
+    // And it moves as before: the slack was taken up on the side the motor
+    // thinks, so the table goes as far as the motor says
+    const double tableHeld = t.model.fakeScale(1)->tableMm();
+    const double motorHeld = t.model.motorPosition(1);
+    t.model.goToPosition(1, 2.0);
+    REQUIRE(t.runUntil([&] { return !t.model.isMotorRunning(1) && t.model.scaleIsSteady(1); }));
+    REQUIRE(t.model.fakeScale(1)->tableMm() - tableHeld == Approx(2.0 - motorHeld).margin(0.002));
+    REQUIRE(!t.model.anyScaleMismatch());
+}
+
+TEST_CASE("UI: an axis zeroed while free is held again from its new zero")
+{
+    ScaleTestModel t(freeable());
+    REQUIRE(t.runUntil([&] { return t.model.scaleIsSteady(1); }));
+    t.model.toggleAxisFree(1);
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Free);
+    // (The first turn takes up the slack, 0.1 mm, left the other way at
+    // start-up)
+    t.model.fakeTurnByHand(1, 4.0);
+    REQUIRE(t.runUntil([&] {
+        return std::abs(t.model.motorPosition(1) - 3.9) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    t.model.zero(1);
+    REQUIRE(t.model.motorPosition(1) == Approx(0.0));
+    t.model.fakeTurnByHand(1, 1.0);
+    REQUIRE(t.runUntil([&] {
+        return std::abs(t.model.motorPosition(1) - 1.0) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    t.model.toggleAxisFree(1);
+    REQUIRE(t.runUntil([&] { return t.model.axisHold(1) == mgo::Model::AxisHold::Held; }));
+    REQUIRE(t.model.motorPosition(1) == Approx(1.0).margin(0.011));
+}
+
+TEST_CASE("UI: a re-hold which is stopped leaves the position unknown until re-based")
+{
+    ScaleTestModel t(freeable());
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    REQUIRE(t.runUntil([&] { return t.model.scaleIsSteady(1); }));
+    t.model.toggleAxisFree(1);
+    // (Taking up the slack first, as above)
+    t.model.fakeTurnByHand(1, 1.1);
+    REQUIRE(t.runUntil([&] {
+        return std::abs(t.model.motorPosition(1) - 1.0) < 0.011 && t.model.scaleIsSteady(1);
+    }));
+    t.model.toggleAxisFree(1);
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Reholding);
+    t.model.stopAllMotors();
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::PositionUnknown);
+    REQUIRE(t.model.getFaultMessage().find("Z POSITION UNKNOWN") != std::string::npos);
+    t.model.goToPosition(1, 2.0);
+    REQUIRE(!t.model.isMotorRunning(1));
+    REQUIRE(t.model.getWarning().find("unknown") != std::string::npos);
+    // Re-basing it by hand finds it again
+    REQUIRE(t.runUntil([&] { return t.model.canRebaseFromScale(1); }));
+    press(w, t.controller, Qt::Key_Z);
+    press(w, t.controller, Qt::Key_B);
+    REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Held);
+    REQUIRE(t.model.getFaultMessage().empty());
+    REQUIRE(t.model.motorPosition(1) == Approx(1.0).margin(0.011));
+}
+
+TEST_CASE("UI: an axis can't be freed without an enable pin, and 0 isn't one")
+{
+    for (const std::string pin : { "", "0" }) {
+        ScaleTestModel t({ { "Axis1GpioEnablePin", pin } });
+        REQUIRE(!t.model.canFreeAxis(1));
+        // (GPIO0 is never driven)
+        REQUIRE(t.gpio.enablePinWrites(0) == 0);
+        REQUIRE(t.runUntil([&] { return t.model.scaleIsSteady(1); }));
+        t.model.toggleAxisFree(1);
+        REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Held);
+        REQUIRE(t.model.getWarning() == "Z has no enable pin (Axis1GpioEnablePin)");
+    }
 }

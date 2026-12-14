@@ -46,3 +46,7 @@ lldb-mi
 tools.cfg
 tools.cfg.bak
 tools.cfg.new
+# The config file's previous version, kept when the program changes it
+# (e.g. the backlash compensation, once measured)
+*.cfg.bak
+*.cfg.new

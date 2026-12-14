@@ -17,7 +17,6 @@ add_executable(ui_test
 	../qt_dialog.cpp
 	../boltholediagram.cpp
 	../controller.cpp
-	../configreader.cpp
 )
 target_include_directories(ui_test PRIVATE ..)
 target_link_libraries(ui_test PRIVATE shared_with_test Qt6::Widgets Qt6::Test)
