@@ -786,6 +786,20 @@ TEST_CASE("Scale:   Forward and reverse")
     REQUIRE(scale.getPositionInMm() < mm);
 }
 
+TEST_CASE("Scale:   a reversed mock scale counts down as the position goes up")
+{
+    // (So a config for a lathe whose scale is fitted the other way round,
+    // with Axis1ScaleReversed, works in the fake build too)
+    mgo::MockGpioOptions options;
+    options.linearScaleAxis1Reversed = true;
+    mgo::MockGpio gpio(false, options);
+    mgo::LinearScale scale(gpio, 1, 2, 200);
+    gpio.scaleSetSpeedStepsPerSec(400.0);
+    gpio.scaleGoToPositionMm(1.0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    REQUIRE(scale.getPositionInMm() < 0.0);
+}
+
 TEST_CASE("Scale:   Zeroing")
 {
     mgo::MockGpio gpio(false);

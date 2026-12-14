@@ -25,6 +25,9 @@ struct MockGpioOptions {
     long rotaryEncoderDelayMicroseconds { 250 };
     // Resolution of the simulated linear scale
     long linearScaleAxis1StepsPerMm { 200 };
+    // True if the simulated linear scale counts down as the motor's position
+    // goes up (as Axis1ScaleReversed says the real one does)
+    bool linearScaleAxis1Reversed { false };
 };
 
 class MockGpio final : public IGpio {
@@ -146,7 +149,8 @@ public:
 
     void scaleGoToPositionMm(double mm) override
     {
-        m_targetPosition = mm * m_options.linearScaleAxis1StepsPerMm;
+        m_targetPosition = mm * m_options.linearScaleAxis1StepsPerMm
+            * (m_options.linearScaleAxis1Reversed ? -1 : 1);
     }
 
     void scaleSetSpeedStepsPerSec(double speed) override
