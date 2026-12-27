@@ -28,7 +28,8 @@ Controller::Controller(Model* model)
           model->getDisplayUnits(),
           model->threadingAutoRetract(),
           model->finishesOnScale(1),
-          model->finishesOnScale(2)))
+          model->finishesOnScale(2),
+          model->isAxisOff(2)))
 {
     // (Sounds are off unless their files are set)
     m_alertSound = model->config().read("SoundAlert", "");
@@ -98,7 +99,8 @@ void Controller::rebuildMenu()
         m_model->getDisplayUnits(),
         m_model->threadingAutoRetract(),
         m_model->finishesOnScale(1),
-        m_model->finishesOnScale(2)));
+        m_model->finishesOnScale(2),
+        m_model->isAxisOff(2)));
 }
 
 void Controller::run()
@@ -798,6 +800,10 @@ void Controller::processKey(int t)
             finishOnScale = false;
             kp &= ~key::SHIFT;
         }
+        // Axis 2's keys only say so while it's turned off
+        if (kp != key::None && keyNeedsAxis2(kp) && m_model->warnIfAxisOff(2)) {
+            return;
+        }
         switch (kp) {
             case key::None:
                 {
@@ -824,7 +830,9 @@ void Controller::processKey(int t)
             case key::aAll_l:
                 {
                     m_model->goToPreviousPosition(1);
-                    m_model->goToPreviousPosition(2);
+                    if (m_model->hasAxis(2)) {
+                        m_model->goToPreviousPosition(2);
+                    }
                     break;
                 }
             case key::FULLSTOP:
@@ -841,7 +849,9 @@ void Controller::processKey(int t)
             case key::aAll_FULLSTOP:
                 {
                     m_model->repeatLastRelativeMove(1);
-                    m_model->repeatLastRelativeMove(2);
+                    if (m_model->hasAxis(2)) {
+                        m_model->repeatLastRelativeMove(2);
+                    }
                     break;
                 }
             // Nudge in X axis
@@ -998,7 +1008,7 @@ void Controller::processKey(int t)
                 {
                     // (If axis 1 isn't set in the slot, axis 2 goes there instead)
                     if (!m_model->getMemory(1, m_model->getCurrentMemorySlot())) {
-                        if (m_model->config().readBool("DisableAxis2", false)) {
+                        if (!m_model->axisInUse(2)) {
                             break;
                         }
                         m_model->goToCurrentMemory(2, finishOnScale);
@@ -1189,7 +1199,9 @@ void Controller::processKey(int t)
             case key::aAll_f:
                 {
                     m_model->fastReturn(1);
-                    m_model->fastReturn(2);
+                    if (m_model->hasAxis(2)) {
+                        m_model->fastReturn(2);
+                    }
                     break;
                 }
             case key::r:
@@ -1335,7 +1347,7 @@ void Controller::processKey(int t)
                 }
             case key::threadingMode:
                 {
-                    if (m_model->config().readBool("DisableAxis2", false)) {
+                    if (!m_model->axisInUse(2)) {
                         break;
                     }
                     if (m_model->getThreads().empty()) {
@@ -1364,7 +1376,7 @@ void Controller::processKey(int t)
                 }
             case key::multiPassMode:
                 {
-                    if (m_model->config().readBool("DisableAxis2", false)) {
+                    if (!m_model->axisInUse(2)) {
                         break;
                     }
                     // As with all dialogs, stop all motors first
@@ -1424,7 +1436,7 @@ void Controller::processKey(int t)
                 }
             case key::knurlingMode:
                 {
-                    if (m_model->config().readBool("DisableAxis2", false)) {
+                    if (!m_model->axisInUse(2)) {
                         break;
                     }
                     // As with all dialogs, stop all motors first
@@ -1542,7 +1554,7 @@ void Controller::processKey(int t)
                 }
             case key::taperMode:
                 {
-                    if (m_model->config().readBool("DisableAxis2", false)) {
+                    if (!m_model->axisInUse(2)) {
                         break;
                     }
                     // As with all dialogs, stop all motors first
@@ -1558,7 +1570,7 @@ void Controller::processKey(int t)
                 }
             case key::retractionSetup:
                 {
-                    if (m_model->config().readBool("DisableAxis2", false)) {
+                    if (!m_model->axisInUse(2)) {
                         break;
                     }
                     listPicker(
@@ -1575,7 +1587,7 @@ void Controller::processKey(int t)
             case key::radiusEndMode:
             case key::radiusShoulderMode:
                 {
-                    if (m_model->config().readBool("DisableAxis2", false)) {
+                    if (!m_model->axisInUse(2)) {
                         break;
                     }
                     // As with all dialogs, stop all motors first
@@ -1804,6 +1816,14 @@ void Controller::processKey(int t)
                 {
                     m_model->toggleFinishOnScale(kp == key::toggleAxis1FinishOnScale ? 1 : 2);
                     // (The menu shows whether it's on)
+                    rebuildMenu();
+                    break;
+                }
+            case key::toggleAxis2Off:
+                {
+                    m_model->toggleAxisOff(2);
+                    // (The menu shows whether it's on, and has its commands
+                    // only while it is)
                     rebuildMenu();
                     break;
                 }

@@ -237,6 +237,7 @@ constexpr int toolEdit = 7026; // tool library: the current tool's description a
 constexpr int boltHoleMode = 7028; // bolt hole mode (mill)
 // Choose axis 1's backlash compensation from its measurements
 constexpr int finishAxis1Backlash = 7029;
+constexpr int toggleAxis2Off = 7030; // axis 2 (e.g. the mill's rotary table): on / off
 
 // Joystick specific "keys"
 // Note some joystick commands just return regular keycodes.

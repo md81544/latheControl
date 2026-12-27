@@ -49,6 +49,9 @@ notes.
   → [Tool library](#tool-library)
 
 #### Mill
+- A off at start-up, and turned on and off from the menu: its motor goes
+  slack and holds again, and its first moves after being turned on and
+  zeroed are right. → [Enable pins](#enable-pins)
 - A manual go-to staying after it arrives: cut by cut down to a depth, the
   ticks and alert on each approach, quiet pulling back out; bolt holes
   still wait for Y to settle. → [Ticks nearing a target](#ticks-nearing-a-target)
@@ -1808,6 +1811,15 @@ notes.
 #### Enable pins
 
 - Support the enable pin for each motor
+    - **Turning A off (27 Dec 2026; not yet tried on the mill):** the rotary
+      table is always plugged in but seldom used, so A's line was clutter.
+      The menu's System category turns it off and on, and `Axis2StartsOff`
+      (true in lc_mill.cfg) starts it off. It's the driver's ENA and the
+      display together. With no scale, its position is lost, so its memory
+      slots are cleared when it goes off, and it must be zeroed or set once
+      it's on. Its backlash is taken up when it's turned on (rather than at
+      start-up), as the slack could be either way. Only for axis 2 with an
+      enable pin and no scale: X has its scale, and is freed instead
     - **Done (14 Dec 2026), and tried on the mill the same day, where it
       all worked:** freeing an axis
       to turn it by hand (its leader then F6, or the menu's System

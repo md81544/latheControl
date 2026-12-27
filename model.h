@@ -142,6 +142,11 @@ public:
         , m_config(config)
         , m_threadingAutoRetract(config.readBool("ThreadingAutoRetract", false))
     {
+        // (Now, rather than in initialise(), as the menu and the display are
+        // made before that)
+        if (axisCanTurnOff(config, 2) && config.readBool("Axis2StartsOff", false)) {
+            axisState(2).hold = AxisHold::Off;
+        }
     }
     // Stops the scale before the motors, and axis 2's motor before axis 1's
     // (see resetMotorThreads()), rather than leaving it to the members'
@@ -411,8 +416,9 @@ public:
     // axes, if any (see manualAxis()). Calls taking an axis number for an
     // axis that isn't there do nothing (see hasAxis())
     static constexpr int AXES = 4;
-    // Whether there's an axis numbered axisNumber: axes 1 and 2 always, and
-    // axes 3 and 4 if they're manual axes in the config
+    // Whether there's an axis numbered axisNumber: axes 1 and 2 always
+    // (unless axis 2 is turned off: see isAxisOff()), and axes 3 and 4 if
+    // they're manual axes in the config
     bool hasAxis(int axisNumber) const;
     // e.g. "Z" (Axis1Label in the config)
     std::string axisLabel(int axisNumber) const;
@@ -764,7 +770,9 @@ public:
         // Being held again (see above)
         Reholding,
         // Held, but its position wasn't found again
-        PositionUnknown
+        PositionUnknown,
+        // Turned off, as it isn't being used (see isAxisOff())
+        Off
     };
     AxisHold axisHold(int axisNumber) const;
     // Whether the axis isn't held as usual (any of the other three)
@@ -775,6 +783,27 @@ public:
     std::string freeAxisRefusal(int axisNumber) const;
     // Frees it, or holds it again (or warns why not)
     void toggleAxisFree(int axisNumber);
+
+    // Turning axis 2 off while it isn't used, e.g. the mill's rotary table,
+    // which stays plugged in (the menu's System category; and it starts that
+    // way with Axis2StartsOff in the config). Its driver lets the motor go,
+    // it isn't shown, its commands leave the menu, its keys do nothing but
+    // say so, and calls for every axis skip it. Unlike a freed axis, it needs
+    // no scale, so nothing knows where it is afterwards: its memory slots
+    // are cleared, and once turned on again (which takes up its backlash, as
+    // at start-up) its position is unknown until it's zeroed or set.
+    // Whether the config allows it: only axis 2, with an enable pin and no
+    // scale (with one, it can be freed instead)
+    static bool axisCanTurnOff(const IConfigReader& config, int axisNumber);
+    bool isAxisOff(int axisNumber) const;
+    // Whether the axis is there to be shown and used: neither turned off,
+    // nor disabled in the config (DisableAxis2), nor a manual axis that
+    // isn't there
+    bool axisInUse(int axisNumber) const;
+    // Turns it off or on (or warns why not)
+    void toggleAxisOff(int axisNumber);
+    // Warns that the axis is off, and returns true, if it is
+    bool warnIfAxisOff(int axisNumber);
 #ifdef FAKE
     // Turns a freed axis's simulated scale's lead screw by hand (by mm of
     // its position), for the tests, and the fake build's nudge keys
@@ -1174,6 +1203,8 @@ private:
         // lost), so the position can't be found from it: until zeroed or
         // set
         bool handPositionLost { false };
+        // It has been turned off, and its position not found since
+        bool wasOff { false };
         // (Null before initialise())
         std::unique_ptr<StepperMotor> motor;
         // (After the motor, so destroyed before it: a simulated scale reads
@@ -1592,6 +1623,8 @@ private:
     // because any of them is locked, in which case the warning says which to
     // unlock
     bool moveRefused(std::initializer_list<int> axisNumbers);
+    // Turns an axis which was off on again (see isAxisOff())
+    void turnAxisOn(int axisNumber);
     // Whether lockAxis() would refuse, as something is moving the axis
     bool lockRefused(int axisNumber) const;
     // Clears lockAxis()'s warning once the axis has stopped

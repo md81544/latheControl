@@ -109,8 +109,9 @@ std::string leaderKeyName(const IConfigReader& config, const std::string& settin
 // Builds the command list, leaving out commands for disabled axes
 class CommandListBuilder {
 public:
-    explicit CommandListBuilder(const IConfigReader& config)
-        : m_axis1Enabled(!config.readBool("DisableAxis1", false))
+    CommandListBuilder(const IConfigReader& config, bool axis2Off)
+        : m_axis2Off(axis2Off)
+        , m_axis1Enabled(!config.readBool("DisableAxis1", false))
         , m_axis2Enabled(!config.readBool("DisableAxis2", false))
         , m_axis3Enabled(config.read("Axis3Kind", "none") == "manual")
         , m_axis4Enabled(config.read("Axis4Kind", "none") == "manual")
@@ -130,6 +131,10 @@ public:
         char hotkey = 0,
         bool isToggle = false)
     {
+        // (Axis 2's own commands: those for both axes skip it, or say it's off)
+        if (m_axis2Off && axes == 2) {
+            return;
+        }
         if (((axes & 1) && !m_axis1Enabled) || ((axes & 2) && !m_axis2Enabled)
             || ((axes & 4) && !m_axis3Enabled) || ((axes & 8) && !m_axis4Enabled)
             || keyDisabledByConfig(key, m_config)) {
@@ -150,6 +155,7 @@ public:
     }
 
 private:
+    bool m_axis2Off;
     bool m_axis1Enabled;
     bool m_axis2Enabled;
     bool m_axis3Enabled;
@@ -236,6 +242,7 @@ bool menuOnly(int k)
         case key::boltHoleMode:
         case key::measureAxis1Backlash:
         case key::finishAxis1Backlash:
+        case key::toggleAxis2Off:
         case key::toggleAxis1FinishOnScale:
         case key::toggleAxis2FinishOnScale:
         case key::threadingPasses:
@@ -504,6 +511,49 @@ bool keyAllowedInCurrentMode(int k, const Model& model)
     return true;
 }
 
+bool keyNeedsAxis2(int k)
+{
+    if (key::axisOfKey(k) == 2) {
+        return true;
+    }
+    switch (k) {
+        case key::UP:
+        case key::DOWN:
+        case key::AltUp:
+        case key::AltDown:
+        case key::w:
+        case key::W:
+        case key::AltW:
+        case key::s:
+        case key::S:
+        case key::AltS:
+        case key::js_up:
+        case key::js_down:
+        case key::js_rapid_up:
+        case key::js_rapid_down:
+        // (Its speed presets)
+        case key::SIX:
+        case key::SEVEN:
+        case key::EIGHT:
+        case key::NINE:
+        case key::ZERO:
+        case key::r:
+        case key::R:
+        case key::h: // (the quick chamfer)
+        case key::H:
+        case key::retractionSetup:
+        case key::threadingMode:
+        case key::taperMode:
+        case key::radiusEndMode:
+        case key::radiusShoulderMode:
+        case key::knurlingMode:
+            return true;
+        default:
+            // (Gear cutting says so itself: see Model::gearCuttingUnavailable())
+            return false;
+    }
+}
+
 bool isAvailable(const Command& command, const Model& model)
 {
     return keyAllowedInCurrentMode(command.key, model) && command.available(model);
@@ -514,7 +564,8 @@ std::vector<Command> buildCommands(
     DisplayUnits units,
     bool threadingAutoRetract,
     bool axis1FinishOnScale,
-    bool axis2FinishOnScale)
+    bool axis2FinishOnScale,
+    bool axis2Off)
 {
     const std::string a1 = config.read("Axis1Label", "Z");
     const std::string a2 = config.read("Axis2Label", "X");
@@ -547,7 +598,7 @@ std::vector<Command> buildCommands(
     const auto axis1SpeedAdjustable = [](const Model& m) { return m.getMode() != Mode::Threading; };
     const auto speedPresetsAllowed = [](const Model& m) { return m.getMode() != Mode::Threading; };
 
-    CommandListBuilder b(config);
+    CommandListBuilder b(config, axis2Off);
 
     std::string c = "Move";
     b.add(c, fmt::format("Move {} left (again to stop)", a1), key::LEFT, AXIS1, axis1Free);
@@ -609,15 +660,20 @@ std::vector<Command> buildCommands(
         return config.read(fmt::format("Axis{}Kind", n), "none") == "manual";
     };
     const bool anyManual = isManual(3) || isManual(4);
-    std::string goToAxes = fmt::format("{} and {}", a1, a2);
+    // (Axis 2 is left out while it's off)
+    const std::string bothAxes = axis2Off ? a1 : fmt::format("{} and {}", a1, a2);
+    std::string goToAxes = bothAxes;
     {
-        std::vector<std::string> labels { a1, a2 };
+        std::vector<std::string> labels { a1 };
+        if (!axis2Off) {
+            labels.push_back(a2);
+        }
         for (int n = 3; n <= 4; ++n) {
             if (isManual(n) && config.readBool(fmt::format("Axis{}InSlotGoTo", n), true)) {
                 labels.push_back(n == 3 ? a3 : a4);
             }
         }
-        if (labels.size() > 2) {
+        if (anyManual && labels.size() > 1) {
             goToAxes.clear();
             for (std::size_t i = 0; i < labels.size(); ++i) {
                 goToAxes += (i == 0 ? "" : i + 1 == labels.size() ? " and " : ", ") + labels[i];
@@ -626,7 +682,7 @@ std::vector<Command> buildCommands(
     }
     b.add(
         c,
-        anyManual ? "Store every axis in slot" : fmt::format("Store {} and {} in slot", a1, a2),
+        anyManual ? "Store every axis in slot" : fmt::format("Store {} in slot", bothAxes),
         key::m,
         BOTH);
     b.add(c, fmt::format("Store {} in slot", a1), key::a1_m, AXIS1);
@@ -692,15 +748,21 @@ std::vector<Command> buildCommands(
     }
     b.add(c, fmt::format("Fast return to slot: {}", a1), key::a1_f, AXIS1, axis1SlotSet);
     b.add(c, fmt::format("Fast return to slot: {}", a2), key::a2_f, AXIS2, axis2SlotSet);
-    b.add(
-        c, fmt::format("Fast return to slot: {} and {}", a1, a2), key::aAll_f, BOTH, eitherSlotSet);
+    if (!axis2Off) {
+        b.add(
+            c,
+            fmt::format("Fast return to slot: {} and {}", a1, a2),
+            key::aAll_f,
+            BOTH,
+            eitherSlotSet);
+    }
     b.add(c, fmt::format("Enter a {} value for slot...", a1), key::a1_i, AXIS1);
     b.add(c, fmt::format("Enter a {} value for slot...", a2), key::a2_i, AXIS2);
     b.add(c, fmt::format("Clear slot: {}", a1), key::a1_DELETE, AXIS1, axis1SlotSet);
     b.add(c, fmt::format("Clear slot: {}", a2), key::a2_DELETE, AXIS2, axis2SlotSet);
     b.add(
         c,
-        anyManual ? "Clear slot: every axis" : fmt::format("Clear slot: {} and {}", a1, a2),
+        anyManual ? "Clear slot: every axis" : fmt::format("Clear slot: {}", bothAxes),
         key::DELETE,
         BOTH,
         anySlotSet);
@@ -745,7 +807,7 @@ std::vector<Command> buildCommands(
     const bool manualAxes = config.read("Axis3Kind", "none") == "manual"
         || config.read("Axis4Kind", "none") == "manual";
     b.add(
-        c, manualAxes ? "Zero all axes" : fmt::format("Zero {} and {}", a1, a2), key::aAll_z, BOTH);
+        c, manualAxes ? "Zero all axes" : fmt::format("Zero {}", bothAxes), key::aAll_z, BOTH);
     b.add(c, fmt::format("Set {} position...", a1), key::a1_s, AXIS1);
     b.add(c, fmt::format("Set {} position (or diameter)...", a2), key::a2_s, AXIS2);
     b.add(c, fmt::format("Go to {} position...", a1), key::a1_g, AXIS1);
@@ -754,7 +816,9 @@ std::vector<Command> buildCommands(
     b.add(c, fmt::format("Move {} by an offset...", a2), key::a2_r, AXIS2);
     b.add(c, fmt::format("Repeat offset move: {}", a1), key::a1_FULLSTOP, AXIS1);
     b.add(c, fmt::format("Repeat offset move: {}", a2), key::a2_FULLSTOP, AXIS2);
-    b.add(c, fmt::format("Repeat offset move: {} and {}", a1, a2), key::aAll_FULLSTOP, BOTH);
+    if (!axis2Off) {
+        b.add(c, fmt::format("Repeat offset move: {} and {}", a1, a2), key::aAll_FULLSTOP, BOTH);
+    }
     b.add(c, fmt::format("Halve {} (to find a centre)", a1), key::a1_h, AXIS1);
     // (Only with a scale on the axis)
     if (config.read("Axis1Scale", "none") != "none") {
@@ -781,7 +845,9 @@ std::vector<Command> buildCommands(
     b.add(c, fmt::format("Halve {} (to find a centre)", a4), key::a4_h, AXIS4);
     b.add(c, fmt::format("Previous position: {}", a1), key::a1_l, AXIS1);
     b.add(c, fmt::format("Previous position: {}", a2), key::a2_l, AXIS2);
-    b.add(c, fmt::format("Previous position: {} and {}", a1, a2), key::aAll_l, BOTH);
+    if (!axis2Off) {
+        b.add(c, fmt::format("Previous position: {} and {}", a1, a2), key::aAll_l, BOTH);
+    }
     b.add(c, fmt::format("Retract / unretract {}", a2), key::r, AXIS2);
 
     // (The controller requires axis 2 for these modes)
@@ -841,8 +907,15 @@ std::vector<Command> buildCommands(
                 || m.getMode() == Mode::Knurling || m.gearCuttingSet() || m.radiusSet();
         },
         'g');
-    b.add(
-        c, fmt::format("{} retraction direction...", a2), key::retractionSetup, BOTH, nullptr, 'r');
+    if (!axis2Off) {
+        b.add(
+            c,
+            fmt::format("{} retraction direction...", a2),
+            key::retractionSetup,
+            BOTH,
+            nullptr,
+            'r');
+    }
     b.add(c, "Exit mode", key::ESC, NONE, nullptr, 'x');
 
     // The hotkeys are the axes' names (e.g. z and x on the lathe)
@@ -966,6 +1039,18 @@ std::vector<Command> buildCommands(
         NONE,
         [](const Model& m) { return m.limitSwitchTripped(); },
         'l');
+    // Turning axis 2 off while it isn't used, e.g. the mill's rotary table
+    // (worded as the other toggles are)
+    if (Model::axisCanTurnOff(config, 2)) {
+        b.add(
+            c,
+            fmt::format("{} axis is {}", a2, axis2Off ? "OFF" : "ON"),
+            key::toggleAxis2Off,
+            NONE,
+            nullptr,
+            'a',
+            true);
+    }
     // Freeing an axis to turn it by hand (only with an enable pin and a
     // scale: see Model::axisHold()). The same key holds it again
     const auto freeable = [&config](int n) {
