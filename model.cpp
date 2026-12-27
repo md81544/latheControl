@@ -1321,7 +1321,7 @@ void Model::axis1GoToOffset(double offset)
     axisState(1).status = fmt::format("To rel {}", offset);
 }
 
-void Model::axis1GoToCurrentMemory()
+void Model::axis1GoToCurrentMemory(bool finishOnScale)
 {
     const auto step = memoryStep(1);
     if (!step || *step == motorStep(1)) {
@@ -1332,6 +1332,10 @@ void Model::axis1GoToCurrentMemory()
     }
     stopAxis(1);
     axisState(1).status = "returning";
+    if (!finishOnScale) {
+        axis1GoToStep(*step);
+        return;
+    }
     // (With a scale: see finishesOnScale(1))
     const FinishStart start = prepareFinish(1, *step);
     // (If threading, this waits for zero degrees on the chuck before starting)
@@ -1458,7 +1462,7 @@ void Model::axis2SynchroniseOff()
     motor(2)->synchroniseOff();
 }
 
-void Model::axis2GoToCurrentMemory()
+void Model::axis2GoToCurrentMemory(bool finishOnScale)
 {
     const auto step = memoryStep(2);
     if (!step || *step == motor(2)->getCurrentStep()) {
@@ -1469,6 +1473,10 @@ void Model::axis2GoToCurrentMemory()
     }
     stopAxis(2);
     axisState(2).status = "returning";
+    if (!finishOnScale) {
+        motor(2)->goToStep(*step);
+        return;
+    }
     // (With a scale: see finishesOnScale(2))
     const FinishStart start = prepareFinish(2, *step);
     motor(2)->goToStep(start.firstStep);
@@ -2966,14 +2974,14 @@ void Model::undoMemory()
     MGOLOG("Memory: undone");
 }
 
-void Model::goToCurrentMemory(int axisNumber)
+void Model::goToCurrentMemory(int axisNumber, bool finishOnScale)
 {
     switch (axisNumber) {
         case 1:
-            axis1GoToCurrentMemory();
+            axis1GoToCurrentMemory(finishOnScale);
             break;
         case 2:
-            axis2GoToCurrentMemory();
+            axis2GoToCurrentMemory(finishOnScale);
             break;
         default:
             manualAxisGoToCurrentMemory(axisNumber);

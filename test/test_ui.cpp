@@ -256,6 +256,9 @@ TEST_CASE("UI: keys are converted to key codes")
     REQUIRE(nextKey(view) == mgo::key::ASTERISK);
     QTest::keyClick(w, Qt::Key_Return);
     REQUIRE(nextKey(view) == mgo::key::ENTER);
+    QTest::qWait(120);
+    QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+    REQUIRE(nextKey(view) == mgo::key::ShiftENTER);
     QTest::keyClick(w, Qt::Key_Space);
     REQUIRE(nextKey(view) == mgo::key::SPACE);
     // Nothing else should be queued
@@ -4192,6 +4195,80 @@ TEST_CASE("UI: finishing moves on the scale")
             return !t.model.isMotorRunning(1) && std::abs(t.model.motorPosition(1) - 0.95) < 0.011;
         }));
     }
+}
+
+TEST_CASE("UI: Shift+Enter goes to a memory slot without finishing on the scale")
+{
+    ScaleTestModel t(
+        { { "Axis1ScaleRebase", "true" },
+          { "Axis1ScaleFinishMoves", "true" },
+          { "Axis1ScaleApproachMm", "0.35" } });
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    REQUIRE(t.runUntil([&] { return t.model.scalePositionMm(1).has_value(); }));
+    // Slot 0 is where it is now, and slot 1 is 1mm away
+    t.model.storePosition(1);
+    const double start = t.model.motorPosition(1);
+    t.model.selectNextMemorySlot();
+    t.model.goToPosition(1, start + 1.0);
+    REQUIRE(t.runUntil([&] {
+        return !t.model.isFinishingOnScale(1) && !t.model.isMotorRunning(1);
+    }));
+    t.model.storePosition(1);
+    const double end = t.model.motorPosition(1);
+    t.model.selectPreviousMemorySlot();
+    const int ended = t.model.scaleFinishesEnded();
+
+    SECTION("On its own")
+    {
+        QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+        t.controller.tick();
+    }
+    SECTION("After the axis's leader key")
+    {
+        QTest::keyClick(w, Qt::Key_Z);
+        t.controller.tick();
+        QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+        t.controller.tick();
+    }
+    SECTION("On every axis")
+    {
+        QTest::keyClick(w, Qt::Key_Backslash);
+        t.controller.tick();
+        QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+        t.controller.tick();
+    }
+    REQUIRE(t.model.isMotorRunning(1));
+    REQUIRE(!t.model.isFinishingOnScale(1));
+    // It goes all the way (not stopping short for the approach), and that's it
+    REQUIRE(t.runUntil([&] { return !t.model.isMotorRunning(1); }));
+    REQUIRE(t.model.motorPosition(1) == Approx(start).margin(0.011));
+    REQUIRE(!t.model.isFinishingOnScale(1));
+    REQUIRE(t.model.scaleFinishesEnded() == ended);
+    // The setting hasn't changed: Enter still finishes on the scale
+    REQUIRE(t.model.finishesOnScale(1));
+    t.model.selectNextMemorySlot();
+    QTest::qWait(120);
+    QTest::keyClick(w, Qt::Key_Return);
+    t.controller.tick();
+    REQUIRE(t.model.isFinishingOnScale(1));
+    REQUIRE(t.runUntil([&] { return !t.model.isFinishingOnScale(1); }));
+    REQUIRE(t.model.motorPosition(1) == Approx(end).margin(0.011));
+}
+
+TEST_CASE("UI: Shift+Enter is Enter where Enter isn't a go-to")
+{
+    // In the menu it chooses, as Enter does
+    ScaleTestModel t;
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    press(w, t.controller, Qt::Key_Tab);
+    REQUIRE(t.controller.isMenuOpen());
+    press(w, t.controller, Qt::Key_Y);
+    // (System's first command is always available: choosing it closes the menu)
+    QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+    t.controller.tick();
+    REQUIRE(!t.controller.isMenuOpen());
 }
 
 TEST_CASE("UI: finishing on the scale with an approach never goes past the target")

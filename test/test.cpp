@@ -2643,6 +2643,8 @@ TEST_CASE("Commands: shortcut text")
     REQUIRE(mgo::shortcutText(mgo::key::a2_s, lathe) == "x s");
     REQUIRE(mgo::shortcutText(mgo::key::aAll_z, lathe) == "\\ z");
     REQUIRE(mgo::shortcutText(mgo::key::a1_ENTER, lathe) == "z Enter");
+    REQUIRE(mgo::shortcutText(mgo::key::a1_ShiftENTER, lathe) == "z Shift+Enter");
+    REQUIRE(mgo::shortcutText(mgo::key::aAll_ShiftENTER, lathe) == "\\ Shift+Enter");
     REQUIRE(mgo::shortcutText(mgo::key::AltW, lathe) == "Alt+w");
     REQUIRE(mgo::shortcutText(mgo::key::CtrlQ, lathe) == "Ctrl+q");
     REQUIRE(mgo::shortcutText(mgo::key::A, lathe) == "Shift+a");
@@ -3014,6 +3016,15 @@ TEST_CASE("Commands: hints after a leader key")
     REQUIRE(!axis1.contains(mgo::key::a2_g));
     // The menu-only codes look as if they have the axis 1 leader's bit set
     REQUIRE(!axis1.contains(mgo::key::threadingMode));
+    REQUIRE(!axis1.contains(mgo::key::clearLimitTrip));
+    // (All of them, which are 7000 to 7999, and none shows a shortcut)
+    for (const mgo::Command& c : commands) {
+        if (c.key >= 7000 && c.key < 8000) {
+            INFO(c.description);
+            REQUIRE(!axis1.contains(c.key));
+            REQUIRE(mgo::shortcutText(c.key, config).empty());
+        }
+    }
 
     const auto axis2 = keysFor(mgo::KeyMode::Axis2);
     REQUIRE(axis2.contains(mgo::key::a2_s));

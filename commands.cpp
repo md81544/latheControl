@@ -28,6 +28,9 @@ std::string keyName(int k)
     if (k & key::ALT) {
         return "Alt+" + keyName(k & ~key::ALT);
     }
+    if (k & key::SHIFT) {
+        return "Shift+" + keyName(k & ~key::SHIFT);
+    }
     if (k & key::CTRL) {
         return "Ctrl+" + keyName(k & ~key::CTRL);
     }
@@ -237,6 +240,7 @@ bool menuOnly(int k)
         case key::toggleAxis2FinishOnScale:
         case key::threadingPasses:
         case key::toggleThreadingAutoRetract:
+        case key::clearLimitTrip:
         case key::clearFeature:
         case key::featureStart:
         case key::featureStartExact:
@@ -326,6 +330,8 @@ std::vector<const Command*> commandsForLeader(const std::vector<Command>& comman
 
 bool keyAllowedInCurrentMode(int k, const Model& model)
 {
+    // (Shift+Enter is allowed whenever Enter is)
+    k &= ~key::SHIFT;
     // A mode the config has turned off (DisabledModes): not in the menu, and
     // its keys do nothing
     if (keyDisabledByConfig(k, model.config())) {
@@ -653,6 +659,37 @@ std::vector<Command> buildCommands(
     b.add(c, fmt::format("Go to slot: {}", a1), key::a1_ENTER, AXIS1, axis1SlotSet);
     b.add(c, fmt::format("Go to slot: {}", a2), key::a2_ENTER, AXIS2, axis2SlotSet);
     b.add(c, fmt::format("Go to slot: {}", goToAxes), key::aAll_ENTER, BOTH, goToSlotSet);
+    // The same, but stopping where the motor's steps say (only for an axis
+    // with a scale to finish on: otherwise it's no different)
+    const auto hasScale = [&config](int n) {
+        return config.read(fmt::format("Axis{}Scale", n), "none") != "none";
+    };
+    if (hasScale(1)) {
+        b.add(
+            c,
+            fmt::format("Rough go to slot: {}", a1),
+            key::a1_ShiftENTER,
+            AXIS1,
+            axis1SlotSet);
+    }
+    if (hasScale(2)) {
+        b.add(
+            c,
+            fmt::format("Rough go to slot: {}", a2),
+            key::a2_ShiftENTER,
+            AXIS2,
+            axis2SlotSet);
+    }
+    if (hasScale(1) || hasScale(2)) {
+        b.add(
+            c,
+            // (The same axes as in the go-to above, but naming them wouldn't
+            // leave room for the shortcut)
+            "Rough go to slot: all",
+            key::aAll_ShiftENTER,
+            BOTH,
+            goToSlotSet);
+    }
     b.add(c, fmt::format("Fast return to slot: {}", a1), key::a1_f, AXIS1, axis1SlotSet);
     b.add(c, fmt::format("Fast return to slot: {}", a2), key::a2_f, AXIS2, axis2SlotSet);
     b.add(

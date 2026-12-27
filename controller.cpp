@@ -789,6 +789,15 @@ void Controller::processKey(int t)
         if (kp != key::None) {
             logKey(kp);
         }
+        // Shift+Enter is Enter (whatever that does at the moment, and after a
+        // leader key too), but going to a memory slot doesn't finish on the
+        // scale: for a position which needn't be exact, e.g. off the work
+        // between facing passes
+        bool finishOnScale = true;
+        if (kp != key::None && (kp & key::SHIFT)) {
+            finishOnScale = false;
+            kp &= ~key::SHIFT;
+        }
         switch (kp) {
             case key::None:
                 {
@@ -940,7 +949,7 @@ void Controller::processKey(int t)
             case key::a3_ENTER:
             case key::a4_ENTER:
                 {
-                    m_model->goToCurrentMemory(key::axisOfKey(kp));
+                    m_model->goToCurrentMemory(key::axisOfKey(kp), finishOnScale);
                     break;
                 }
             case key::a1_DELETE:
@@ -960,7 +969,7 @@ void Controller::processKey(int t)
                         if (m_model->inSlotGoTo(n)
                             && (m_model->manualAxis(n) == nullptr
                                 || m_model->getMemory(n, m_model->getCurrentMemorySlot()))) {
-                            m_model->goToCurrentMemory(n);
+                            m_model->goToCurrentMemory(n, finishOnScale);
                         }
                     }
                     break;
@@ -992,9 +1001,9 @@ void Controller::processKey(int t)
                         if (m_model->config().readBool("DisableAxis2", false)) {
                             break;
                         }
-                        m_model->goToCurrentMemory(2);
+                        m_model->goToCurrentMemory(2, finishOnScale);
                     }
-                    m_model->goToCurrentMemory(1);
+                    m_model->goToCurrentMemory(1, finishOnScale);
                     break;
                 }
             case key::UP:

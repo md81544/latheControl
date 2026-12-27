@@ -63,6 +63,8 @@ notes.
   → [An array of axes](#an-array-of-axes)
 - `=` and `-` (and the presets) change X's speed during a go-to finishing
   on the scale, e.g. between memory slots. → [Using the mill scales](#using-the-mill-scales)
+- `Shift+Enter` between two slots off the ends of the work: no wait at
+  either end. → [Using the mill scales](#using-the-mill-scales)
 - The ticks while finishing on the scale (one at the first stop and one
   per move after, a double tick at
   the end): loud enough, and easy to tell from Y's and Z's.
@@ -3012,6 +3014,14 @@ notes.
       Z's ticks (sounds/make_scale_finish_sounds.py). The tick at the first
       stop was added the same day: that silent wait (about 2 s on the mill)
       was where keys had seemed dead
+    - **Done (27 Dec 2026), not yet tried on the mill: `Shift+Enter`, a
+      rough go to.** Facing a workpiece to height, back and forth between
+      two slots off its ends, waited for the scale at each end for nothing
+      (the user pressed Space each time to skip it). `Shift+Enter` goes to
+      the slot without finishing on the scale (`goToCurrentMemory()`'s
+      `finishOnScale`). Decided against a shortcut for the menu's toggle: it
+      could be left off by mistake, and the next pocket's end walls would be
+      out. The fast return already skipped it, but is too fast to cut
     - **Found (14 Nov 2026): X's pulley was slipping** on the stepper's
       shaft (perhaps from all that running against the lock). Tightening
       its two grub screws made repeatability far better. The backlash

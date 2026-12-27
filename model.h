@@ -492,8 +492,10 @@ public:
     // empty, or it's there already). A manual axis has no motor, so the user
     // winds it there, with the distance to go shown meanwhile (see
     // manualAxisGoTo()); nothing blocks, and other axes may move at the same
-    // time; it warns if the slot's empty or there's no reading
-    void goToCurrentMemory(int axisNumber);
+    // time; it warns if the slot's empty or there's no reading.
+    // finishOnScale: false to stop where the motor's steps say, even if the
+    // axis's moves finish on the scale (see finishesOnScale())
+    void goToCurrentMemory(int axisNumber, bool finishOnScale = true);
     // Whether going to a slot on every axis (\ then Enter) includes this
     // axis: the motorised ones always, and a manual one unless
     // Axis3InSlotGoTo is false (e.g. the mill's Z, which the user won't move
@@ -1066,8 +1068,8 @@ private:
     std::vector<int> memoryAxes(int axisNumber) const;
     // A motorised axis's current slot, in steps, or nothing if it's not set
     std::optional<long> memoryStep(int axisNumber) const;
-    void axis1GoToCurrentMemory();
-    void axis2GoToCurrentMemory();
+    void axis1GoToCurrentMemory(bool finishOnScale);
+    void axis2GoToCurrentMemory(bool finishOnScale);
     void manualAxisGoToCurrentMemory(int axisNumber);
     // Starts a manual axis's go-to (see manualAxisGoTo()), or warns if
     // there's no reading

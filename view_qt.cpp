@@ -459,7 +459,7 @@ private:
         switch (qtKey) {
             case Qt::Key_Return:
             case Qt::Key_Enter:
-                return key::ENTER;
+                return (modifiers & Qt::ShiftModifier) ? key::ShiftENTER : key::ENTER;
             case Qt::Key_BracketLeft:
             case Qt::Key_BraceLeft:
                 return key::LBRACKET;
@@ -1375,13 +1375,16 @@ void ViewQt::Impl::drawLeaderHints(std::vector<DrawItem>& frame, const Model& mo
     float y = panelY + 55.f;
     for (const Command* c : commands) {
         const bool available = isAvailable(*c, model);
+        const TextItem keyItem { QPointF(panelX + margin, y),
+                                 fontSize,
+                                 available ? YELLOW : unavailable,
+                                 followUpKeyName(c->key) };
+        frame.push_back(keyItem);
+        // (A key wider than its column, e.g. Shift+Enter, moves its
+        // description along)
+        const float descriptionX = std::max(keyColumnWidth, textWidth(keyItem) + 12.f);
         frame.push_back(
-            TextItem { QPointF(panelX + margin, y),
-                       fontSize,
-                       available ? YELLOW : unavailable,
-                       followUpKeyName(c->key) });
-        frame.push_back(
-            TextItem { QPointF(panelX + margin + keyColumnWidth, y),
+            TextItem { QPointF(panelX + margin + descriptionX, y),
                        fontSize,
                        available ? normal : unavailable,
                        c->description });
