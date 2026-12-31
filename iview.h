@@ -143,6 +143,11 @@ public:
     virtual void quitEventLoop() = 0;
     // keypresses should be returned as ASCII codes. Should not block.
     virtual int getEvents() = 0;
+    // While the gamepad's stick is held over for a rapid, how fast it asks
+    // for: from 0 (the axis's slowest rapid) to 1 (full speed). As of the
+    // last getEvents(). (Not a key, as keys queue up, so a changing speed
+    // could delay the stick's release)
+    virtual std::optional<double> gamepadRapidAmount() const = 0;
     // Opens a dialog, without waiting for it: onDone is called with the
     // result when the user closes it. Only one dialog can be open at a time.
     // It should be able to handle text entry, number entry,

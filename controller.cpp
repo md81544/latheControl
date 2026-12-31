@@ -156,6 +156,10 @@ void Controller::tick()
 void Controller::tickBody()
 {
     processKeyPress();
+    // A rapid from the gamepad's stick goes faster or slower with it
+    if (const auto amount = m_view->gamepadRapidAmount()) {
+        m_model->setRapidAmount(*amount);
+    }
     const SoundState afterKeys = soundStateOf(*m_model);
     m_model->checkStatus();
     checkLimitSwitch();
@@ -594,6 +598,11 @@ std::string Controller::unitsSuffix(int axisNumber) const
 bool Controller::isMenuOpen() const
 {
     return m_menu.isOpen();
+}
+
+double Controller::stickRapidAmount() const
+{
+    return m_view->gamepadRapidAmount().value_or(0.0);
 }
 
 void Controller::processKeyPress()
@@ -1062,28 +1071,28 @@ void Controller::processKey(int t)
             case key::js_rapid_up:
                 {
                     if (!m_model->isMotorRunning(1)) {
-                        m_model->rapid(2, axisDirection(XDirection::Inwards));
+                        m_model->rapid(2, axisDirection(XDirection::Inwards), stickRapidAmount());
                     }
                     break;
                 }
             case key::js_rapid_down:
                 {
                     if (!m_model->isMotorRunning(1)) {
-                        m_model->rapid(2, axisDirection(XDirection::Outwards));
+                        m_model->rapid(2, axisDirection(XDirection::Outwards), stickRapidAmount());
                     }
                     break;
                 }
             case key::js_rapid_left:
                 {
                     if (!m_model->isMotorRunning(2)) {
-                        m_model->rapid(1, axisDirection(ZDirection::Left));
+                        m_model->rapid(1, axisDirection(ZDirection::Left), stickRapidAmount());
                     }
                     break;
                 }
             case key::js_rapid_right:
                 {
                     if (!m_model->isMotorRunning(2)) {
-                        m_model->rapid(1, axisDirection(ZDirection::Right));
+                        m_model->rapid(1, axisDirection(ZDirection::Right), stickRapidAmount());
                     }
                     break;
                 }

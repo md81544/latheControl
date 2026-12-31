@@ -665,6 +665,90 @@ TEST_CASE("Stepper: deceleration ramping slows a move down to its target")
     }
 }
 
+TEST_CASE("Stepper: a speed changed during a move ramps from the speed it's going at")
+{
+    StepTimingGpio gpio;
+    // (As above: a period of 60000 / rpm µs, and the ramp starts at 400 rpm)
+    mgo::StepperMotor motor(gpio, 0, 0, 0, 1'000, 1.0, 1'000.0, 100.0);
+    const auto waitForStep = [&motor](long step) {
+        while (motor.getCurrentStep() < step) {
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+    };
+    const auto stop = [&motor] {
+        motor.stop();
+        waitForMotor(motor);
+    };
+
+    SECTION("Raising it never slows the motor")
+    {
+        motor.setRpm(600.0); // A period of 100µs, reached after 2000 steps
+        motor.goToStep(100'000'000);
+        waitForStep(5'000);
+        gpio.takeStepGaps();
+        motor.setRpm(1'000.0);
+        waitForStep(motor.getCurrentStep() + 6'000);
+        stop();
+        const auto gaps = gpio.takeStepGaps();
+        REQUIRE(*std::max_element(gaps.begin(), gaps.end()) < 110);
+        REQUIRE(gaps.back() < 66);
+    }
+
+    SECTION("Lowering it slows down gradually, with deceleration ramping")
+    {
+        motor.setDecelerationRamping(100.0);
+        motor.setRpm(1'000.0);
+        motor.goToStep(100'000'000);
+        waitForStep(8'000);
+        gpio.takeStepGaps();
+        motor.setRpm(100.0); // A period of 600µs
+        waitForStep(motor.getCurrentStep() + 8'000);
+        stop();
+        const auto gaps = gpio.takeStepGaps();
+        REQUIRE(gaps.back() >= 600);
+        REQUIRE(gaps.back() < 620);
+        // Down to the ramp's start (150µs) a little at a time, then to it
+        for (std::size_t n = 1; n < gaps.size() && gaps[n] < 600; ++n) {
+            INFO("step " << n + 1);
+            REQUIRE(gaps[n] < 160);
+            REQUIRE(gaps[n] <= gaps[n - 1] + 5);
+        }
+        REQUIRE(std::count_if(gaps.begin(), gaps.end(), [](auto g) { return g < 160; }) > 5'000);
+        // Stopped, the next move starts at the speed set
+        motor.goToStep(motor.getCurrentStep() + 10);
+        waitForMotor(motor);
+        for (const auto gap : gpio.takeStepGaps()) {
+            REQUIRE(gap >= 600);
+        }
+    }
+
+    SECTION("Stopped while slowing to a lower speed, the next move starts at that")
+    {
+        motor.setDecelerationRamping(100.0);
+        motor.setRpm(1'000.0);
+        motor.goToStep(100'000'000);
+        waitForStep(8'000);
+        motor.setRpm(100.0);
+        stop();
+        gpio.takeStepGaps();
+        motor.goToStep(motor.getCurrentStep() + 10);
+        waitForMotor(motor);
+        for (const auto gap : gpio.takeStepGaps()) {
+            REQUIRE(gap >= 600);
+        }
+    }
+
+    SECTION("Without deceleration ramping, a lower speed is used at once")
+    {
+        motor.setRpm(1'000.0);
+        motor.goToStep(100'000'000);
+        waitForStep(8'000);
+        motor.setRpm(100.0);
+        REQUIRE(motor.getDelay() == 300);
+        stop();
+    }
+}
+
 TEST_CASE("Stepper: decelerateToStop() slows down to a stop, without blocking")
 {
     StepTimingGpio gpio;
@@ -1910,11 +1994,80 @@ TEST_CASE("Joystick: right stick rapids stop when released (dead man)")
     mgo::JoystickKeyMapper m;
     REQUIRE(m.process({ axis(mgo::JoystickAxis::Z, 100.f) }) == Keys { mgo::key::js_rapid_right });
     REQUIRE(m.process({ axis(mgo::JoystickAxis::Z, 100.f) }).empty());
-    // Letting the stick come back from fully over stops the motion
-    REQUIRE(m.process({ axis(mgo::JoystickAxis::Z, 30.f) }) == Keys { mgo::key::RAPID_RELEASED });
+    // Letting the stick come back stops the motion
+    REQUIRE(m.process({ axis(mgo::JoystickAxis::Z, 24.f) }) == Keys { mgo::key::RAPID_RELEASED });
     REQUIRE(m.process({ axis(mgo::JoystickAxis::Z, 0.f) }).empty());
     REQUIRE(m.process({ axis(mgo::JoystickAxis::R, -100.f) }) == Keys { mgo::key::js_rapid_up });
     REQUIRE(m.process({ axis(mgo::JoystickAxis::R, 0.f) }) == Keys { mgo::key::RAPID_RELEASED });
+}
+
+TEST_CASE("Joystick: a rapid's speed follows the right stick")
+{
+    using Axis = mgo::JoystickAxis;
+    mgo::JoystickKeyMapper m;
+    m.setRapidRange({ .start = 40.f, .full = 90.f });
+    REQUIRE(!m.rapidAmount());
+    REQUIRE(m.process({ axis(Axis::Z, -39.f) }).empty());
+    REQUIRE(!m.rapidAmount());
+    REQUIRE(m.process({ axis(Axis::Z, -40.f) }) == Keys { mgo::key::js_rapid_left });
+    REQUIRE(m.rapidAmount().value() == Approx(0.0));
+    // Pushed further, or let back a little, only the speed changes
+    REQUIRE(m.process({ axis(Axis::Z, -65.f) }).empty());
+    REQUIRE(m.rapidAmount().value() == Approx(0.5));
+    REQUIRE(m.process({ axis(Axis::Z, -100.f) }).empty());
+    REQUIRE(m.rapidAmount().value() == Approx(1.0));
+    REQUIRE(m.process({ axis(Axis::Z, -36.f) }).empty());
+    REQUIRE(m.rapidAmount().value() == Approx(0.0));
+    REQUIRE(m.process({ axis(Axis::Z, -34.f) }) == Keys { mgo::key::RAPID_RELEASED });
+    REQUIRE(!m.rapidAmount());
+
+    SECTION("The other axis is ignored until the stick has been centred")
+    {
+        REQUIRE(m.process({ axis(Axis::Z, 60.f), axis(Axis::R, 50.f) })
+                == Keys { mgo::key::js_rapid_right });
+        REQUIRE(m.process({ axis(Axis::R, 95.f) }).empty());
+        REQUIRE(m.process({ axis(Axis::R, 60.f) }).empty());
+        REQUIRE(m.rapidAmount().value() == Approx(0.4));
+        REQUIRE(m.process({ axis(Axis::Z, 0.f) }) == Keys { mgo::key::RAPID_RELEASED });
+        REQUIRE(m.process({ axis(Axis::R, 95.f) }).empty());
+        REQUIRE(m.process({ axis(Axis::R, 0.f) }).empty());
+        REQUIRE(m.process({ axis(Axis::R, 95.f) }) == Keys { mgo::key::js_rapid_down });
+    }
+
+    SECTION("Flicked straight to the other side, it stops until centred")
+    {
+        m.process({ axis(Axis::Z, 100.f) });
+        REQUIRE(m.process({ axis(Axis::Z, -100.f) }) == Keys { mgo::key::RAPID_RELEASED });
+        REQUIRE(m.process({ axis(Axis::Z, -99.f) }).empty());
+        REQUIRE(m.process({ axis(Axis::Z, 0.f) }).empty());
+        REQUIRE(m.process({ axis(Axis::Z, -100.f) }) == Keys { mgo::key::js_rapid_left });
+    }
+
+    SECTION("Let go with the D-pad held, it still stops at once")
+    {
+        m.process({ axis(Axis::Z, 100.f) });
+        m.process({ axis(Axis::PovX, 100.f) });
+        const auto keys = m.process({ axis(Axis::Z, 0.f) });
+        REQUIRE(!keys.empty());
+        REQUIRE(keys.front() == mgo::key::RAPID_RELEASED);
+    }
+
+    SECTION("Held over when the device is opened, it must be centred first")
+    {
+        mgo::JoystickKeyMapper opened;
+        REQUIRE(opened.process({ axis(Axis::Z, 80.f, true) }).empty());
+        REQUIRE(opened.process({ axis(Axis::Z, 85.f) }).empty());
+        REQUIRE(opened.process({ axis(Axis::Z, 0.f) }).empty());
+        REQUIRE(opened.process({ axis(Axis::Z, 85.f) }) == Keys { mgo::key::js_rapid_right });
+    }
+
+    SECTION("With both ends at 99, it's all or nothing")
+    {
+        m.setRapidRange({ .start = 99.f, .full = 99.f });
+        REQUIRE(m.process({ axis(Axis::Z, 98.f) }).empty());
+        REQUIRE(m.process({ axis(Axis::Z, 99.5f) }) == Keys { mgo::key::js_rapid_right });
+        REQUIRE(m.rapidAmount().value() == Approx(1.0));
+    }
 }
 
 TEST_CASE("Joystick: initial state doesn't trigger anything")
@@ -3687,6 +3840,48 @@ TEST_CASE("Model:   a nudge doesn't block, and restores the speed when done")
     REQUIRE(!model.isMotorRunning(2));
     REQUIRE(std::abs(model.motorPosition(2)) < 1.0);
     REQUIRE(model.motorSpeed(2) == Approx(20.0));
+}
+
+TEST_CASE("Model:   a rapid from the gamepad's stick changes speed with it")
+{
+    TestConfigReader config({ { "Axis1ConversionNumerator", "2" },
+                              { "Axis1ConversionDivisor", "6400" },
+                              { "Axis1StepsPerRev", "4000" },
+                              { "Axis1MaxMotorRpm", "640" },
+                              { "Axis1RapidMinSpeed", "10" } });
+    mgo::MockGpio gpio(false);
+    mgo::Model model(gpio, config);
+    model.initialise();
+    REQUIRE(runUntilStopped(model));
+    model.setMotorSpeed(1, 40.0);
+    const auto left = mgo::axisDirection(mgo::ZDirection::Left);
+
+    model.rapid(1, left, 0.0);
+    REQUIRE(model.isMotorRunning(1));
+    REQUIRE(model.motorSpeed(1) == Approx(10.0));
+    model.setRapidAmount(0.5); // (10 times the square root of 64)
+    REQUIRE(model.motorSpeed(1) == Approx(80.0));
+    // A wavering stick changes nothing
+    model.setRapidAmount(0.503);
+    REQUIRE(model.motorSpeed(1) == Approx(80.0));
+    model.setRapidAmount(1.0);
+    REQUIRE(model.motorSpeed(1) == Approx(640.0));
+    model.setRapidAmount(0.0);
+    REQUIRE(model.motorSpeed(1) == Approx(10.0));
+    REQUIRE(model.rapidReleased());
+    REQUIRE(runUntilStopped(model));
+    model.checkStatus();
+    // Back to the speed from before
+    REQUIRE(model.motorSpeed(1) == Approx(40.0));
+    model.setRapidAmount(1.0);
+    REQUIRE(model.motorSpeed(1) == Approx(40.0));
+
+    // The keyboard's are at full speed, whatever the stick does
+    model.rapid(1, left);
+    REQUIRE(model.motorSpeed(1) == Approx(640.0));
+    model.setRapidAmount(0.0);
+    REQUIRE(model.motorSpeed(1) == Approx(640.0));
+    model.stopAllMotors();
 }
 
 TEST_CASE("Model:   a released rapid slows down to a stop, if it can", "[timing]")

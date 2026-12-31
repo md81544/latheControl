@@ -30,6 +30,9 @@ public:
     // redraws the display. Quits the event loop once the model is quitting
     void tick();
     void processKeyPress();
+    // How fast a rapid from the gamepad's stick starts (the slowest, if it
+    // has already been let go). See IView::gamepadRapidAmount()
+    double stickRapidAmount() const;
     bool isMenuOpen() const;
 
     // How often tick() is called. (The threading speed is updated each tick)

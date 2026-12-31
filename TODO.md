@@ -26,6 +26,11 @@ notes.
   Pis' keyboards (the desktop mustn't take any of them first).
   → [Memory slot clipboard](#memory-slot-clipboard)
 
+- Rapids at a variable speed from the gamepad's right stick: creeping at the
+  slowest, the speed following the stick smoothly both ways, and stopping
+  as soon as it's let go. Tune `JoystickRapidStart` and `AxisNRapidMinSpeed`.
+  → [Variable-speed rapids](#variable-speed-rapids)
+
 #### Lathe
 - The Z scale's checks are on (23 Nov 2026): at rest, `Axis1ScaleWarnMm`
   0.2 and `Axis1ScaleFaultMm` 5; moving, `Axis1ScaleStallMm` and
@@ -1513,6 +1518,25 @@ notes.
           (or a lower maximum X speed) is worth doing
     - Related idea, for sizing: after setting the measured diameter, type the
       target diameter and X moves straight to it
+
+#### Variable-speed rapids
+
+- **Added on 31 Dec 2026, not yet tried on either machine.** The gamepad's
+      right stick was all or nothing (99% over). Now the speed follows it,
+      from `AxisNRapidMinSpeed` at `JoystickRapidStart` to full speed at
+      `JoystickRapidFull`. The first idea was to start at 75%, so it couldn't
+      be knocked, but the mill's stick has little movement between 75% and
+      100%, so it starts at 30% instead, at a creep.
+    - The speed is geometric (each equal push multiplies it), as most of the
+      control is wanted at the slow end.
+    - It isn't sent as keys: the controller takes one a tick, so a stream of
+      speeds would delay the stick's release (see
+      `IView::gamepadRapidAmount()`).
+    - `StepperMotor::setRpm()` used to restart the ramp from 40% of the
+      maximum when the speed was raised during a move, and drop at once when
+      it was lowered. It now ramps from the speed it's going at, and slows
+      down at the deceleration ramp's rate, if that's on (so on the mill's X,
+      not the lathe). This applies to any speed change during a move.
 
 #### X stalls near the ends of the table
 

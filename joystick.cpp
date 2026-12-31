@@ -3,6 +3,7 @@
 #include "keycodes.h"
 #include "log.h" // IWYU pragma: keep (MGOLOG, in the Linux-only code)
 
+#include <algorithm>
 #include <cmath>
 
 #ifdef __linux__
@@ -30,6 +31,14 @@ constexpr unsigned JOYSTICK_SHIFT = 9;
 void JoystickKeyMapper::setMenuChord(unsigned button1, unsigned button2)
 {
     m_menuChord = std::make_pair(button1, button2);
+}
+
+void JoystickKeyMapper::setRapidRange(RapidRange range)
+{
+    // (Never so low that a stick at rest could start a rapid, nor so high
+    // that it can't be reached)
+    m_rapidRange.start = std::clamp(range.start, 10.f, 99.f);
+    m_rapidRange.full = std::min(range.full, 100.f);
 }
 
 bool JoystickKeyMapper::isChordButton(unsigned button) const
@@ -86,7 +95,18 @@ JoystickKeyMapper::process(const std::vector<JoystickEvent>& events, Clock::time
     // As with SFML, the sticks' state is only examined when there's been a
     // joystick event (so holding the D-pad nudges once, not continuously)
     if (anyLiveEvents) {
+        // (Separately, so that letting go of the right stick always stops the
+        // rapid at once, whatever the other controls are doing)
+        addKey(rapidKey());
         addKey(stateKey());
+    } else if (!events.empty()) {
+        // Already pushed over when the device was opened: that isn't asking
+        // for a rapid, so it must come back first
+        m_rapidNeedsCentring
+            = std::max(
+                  std::abs(m_axes.at(static_cast<std::size_t>(JoystickAxis::Z))),
+                  std::abs(m_axes.at(static_cast<std::size_t>(JoystickAxis::R))))
+            >= m_rapidRange.release();
     }
     // A chord button held down, with no sign of the other: act on it now
     if (m_pendingChordButton && now - m_pendingSince >= CHORD_WINDOW) {
@@ -103,8 +123,8 @@ void JoystickKeyMapper::reset()
     m_axes.fill(0.f);
     m_previousX = 0.f;
     m_previousY = 0.f;
-    m_previousZ = 0.f;
-    m_previousR = 0.f;
+    m_rapid.reset();
+    m_rapidNeedsCentring = false;
 }
 
 int JoystickKeyMapper::buttonKey(unsigned button) const
@@ -205,56 +225,74 @@ int JoystickKeyMapper::stateKey()
             }
         }
     }
+    return key::None;
+}
+
+int JoystickKeyMapper::rapidKey()
+{
     // Rapid motion via right stick. Letting go of the stick stops the motion
     // (a "dead man" control)
-    {
-        constexpr float deadzone = 99.f;
-        const float value = axis(JoystickAxis::Z);
-        if (std::abs(m_previousZ) > deadzone && std::abs(value) <= deadzone) {
-            // stop rapid (slowing down, if it can: see key::RAPID_RELEASED)
-            m_previousZ = value;
-            return key::RAPID_RELEASED;
+    const float z = m_axes.at(static_cast<std::size_t>(JoystickAxis::Z));
+    const float r = m_axes.at(static_cast<std::size_t>(JoystickAxis::R));
+    const float furthest = std::max(std::abs(z), std::abs(r));
+    if (m_rapid) {
+        // Only the way it was first pushed counts until it's let go, so a
+        // stick held a little off straight can't stop the rapid or start the
+        // other axis
+        if (rapidPosition() >= m_rapidRange.release()) {
+            return key::None;
         }
-        if (!(m_previousZ > deadzone && value > deadzone)
-            && !(m_previousZ < -deadzone && value < -deadzone)) {
-            m_previousZ = value;
-            if (value > deadzone) {
-                return key::js_rapid_right;
-            }
-            if (value < -deadzone) {
-                return key::js_rapid_left;
-            }
-        }
+        m_rapid.reset();
+        // (Slowing down, if it can: see key::RAPID_RELEASED)
+        m_rapidNeedsCentring = furthest >= m_rapidRange.release();
+        return key::RAPID_RELEASED;
     }
-    {
-        constexpr float deadzone = 99.f;
-        const float value = axis(JoystickAxis::R);
-        if (std::abs(m_previousR) > deadzone && std::abs(value) <= deadzone) {
-            // stop rapid (slowing down, if it can: see key::RAPID_RELEASED)
-            m_previousR = value;
-            return key::RAPID_RELEASED;
-        }
-        if (!(m_previousR > deadzone && value > deadzone)
-            && !(m_previousR < -deadzone && value < -deadzone)) {
-            m_previousR = value;
-            if (value > deadzone) {
-                return key::js_rapid_down;
-            }
-            if (value < -deadzone) {
-                return key::js_rapid_up;
-            }
-        }
+    if (m_rapidNeedsCentring) {
+        m_rapidNeedsCentring = furthest >= m_rapidRange.release();
+        return key::None;
     }
-    return key::None;
+    if (furthest < m_rapidRange.start) {
+        return key::None;
+    }
+    if (std::abs(z) >= std::abs(r)) {
+        m_rapid = Rapid { JoystickAxis::Z, z > 0.f };
+        return z > 0.f ? key::js_rapid_right : key::js_rapid_left;
+    }
+    m_rapid = Rapid { JoystickAxis::R, r > 0.f };
+    return r > 0.f ? key::js_rapid_down : key::js_rapid_up;
+}
+
+float JoystickKeyMapper::rapidPosition() const
+{
+    const float value = m_axes.at(static_cast<std::size_t>(m_rapid->axis));
+    return m_rapid->positive ? value : -value;
+}
+
+std::optional<double> JoystickKeyMapper::rapidAmount() const
+{
+    if (!m_rapid) {
+        return std::nullopt;
+    }
+    if (m_rapidRange.full <= m_rapidRange.start) {
+        return 1.0;
+    }
+    return std::clamp(
+        (rapidPosition() - m_rapidRange.start) / (m_rapidRange.full - m_rapidRange.start),
+        0.f,
+        1.f);
 }
 
 // ---------------------------------------------------------------------------
 // Joystick (Linux joystick device)
 // ---------------------------------------------------------------------------
 
-Joystick::Joystick(std::string devicePath, std::optional<std::pair<unsigned, unsigned>> menuChord)
+Joystick::Joystick(
+    std::string devicePath,
+    std::optional<std::pair<unsigned, unsigned>> menuChord,
+    JoystickKeyMapper::RapidRange rapidRange)
     : m_devicePath(std::move(devicePath))
 {
+    m_mapper.setRapidRange(rapidRange);
     if (menuChord) {
         m_mapper.setMenuChord(menuChord->first, menuChord->second);
     }

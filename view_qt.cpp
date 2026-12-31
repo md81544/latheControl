@@ -798,7 +798,10 @@ void ViewQt::initialise(const Model& model)
     // (Joystick support is only available on Linux)
     d.joystick = std::make_unique<Joystick>(
         model.config().read("JoystickDevice", "/dev/input/js0"),
-        parseButtonChord(model.config().read("JoystickMenuChord", "4,6")));
+        parseButtonChord(model.config().read("JoystickMenuChord", "4,6")),
+        JoystickKeyMapper::RapidRange {
+            .start = static_cast<float>(model.config().readDouble("JoystickRapidStart", 30.0)),
+            .full = static_cast<float>(model.config().readDouble("JoystickRapidFull", 95.0)) });
 
     QCoreApplication::processEvents();
 }
@@ -1440,6 +1443,11 @@ int ViewQt::getEvents()
         m_impl->widget->pushKey(k | key::JOYSTICK);
     }
     return m_impl->widget->takeKey();
+}
+
+std::optional<double> ViewQt::gamepadRapidAmount() const
+{
+    return m_impl->joystick->rapidAmount();
 }
 
 void ViewQt::openInput(

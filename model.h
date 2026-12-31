@@ -190,10 +190,20 @@ public:
     void stopAxisRamped(int axisNumber);
     // Moves with no end, until stopped: pressing the same key again (i.e. a
     // move or rapid while it's moving) stops it, slowing down first if the
-    // axis decelerates. A rapid is at the motor's full speed, and only when
-    // not in a mode. Axis 1's follow the taper or the thread, in those modes
+    // axis decelerates. A rapid is at the motor's full speed (or, from the
+    // gamepad's stick, as fast as its amount asks: see setRapidAmount()), and
+    // only when not in a mode. Axis 1's follow the taper or the thread, in those modes
     void move(int axisNumber, AxisDirection direction);
-    void rapid(int axisNumber, AxisDirection direction);
+    void rapid(
+        int axisNumber,
+        AxisDirection direction,
+        std::optional<double> amount = std::nullopt);
+    // Changes the speed of a rapid which was started with an amount, if one is
+    // running (and hasn't been released): from 0, the axis's slowest rapid
+    // (AxisNRapidMinSpeed), to 1, full speed. Each equal push of the stick
+    // multiplies the speed by the same amount, so there's fine control of the
+    // slow speeds
+    void setRapidAmount(double amount);
     // A short move by mm, at a tenth of the motor's full speed, which keys
     // wait for
     void nudge(int axisNumber, AxisDirection direction, double mm);
@@ -1172,6 +1182,8 @@ private:
         std::string status { "stopped" };
         bool fastReturning { false };
         bool rapidInProgress { false };
+        // Whether the rapid's speed follows the gamepad's stick
+        bool rapidFollowsStick { false };
         // The speed to go back to after a fast return or a rapid (axis 2's
         // is also used for X's speed around a taper)
         float previousSpeed { 40.f };
@@ -1691,6 +1703,7 @@ private:
     ThreadingPassError threadingPassError() const;
     void threadingCheckSpeed();
     void threadingCheckMoveEnded();
+    double rapidSpeed(int axisNumber, double amount) const;
     double threadingMaxZSpeed() const;
     void setThreadingWarning(const std::string& warning, bool sticky);
 };

@@ -2559,7 +2559,7 @@ void Model::move(int axisNumber, AxisDirection direction)
     }
 }
 
-void Model::rapid(int axisNumber, AxisDirection direction)
+void Model::rapid(int axisNumber, AxisDirection direction, std::optional<double> amount)
 {
     // Don't allow rapids if in a mode;
     if (m_mode != Mode::None) {
@@ -2577,8 +2577,47 @@ void Model::rapid(int axisNumber, AxisDirection direction)
     StepperMotor* m = motor(axisNumber);
     axisState(axisNumber).previousSpeed = m->getSpeed();
     axisState(axisNumber).rapidInProgress = true;
-    m->setSpeed(m->getMaxRpm());
+    axisState(axisNumber).rapidFollowsStick = amount.has_value();
+    m->setSpeed(amount ? rapidSpeed(axisNumber, *amount) : m->getMaxRpm());
     move(axisNumber, direction);
+}
+
+double Model::rapidSpeed(int axisNumber, double amount) const
+{
+    const StepperMotor* m = motor(axisNumber);
+    // (In units/min. The keyboard's rapids use the maximum rpm as units/min,
+    // limited to what the motor can do: this is that speed, so the stick has
+    // no dead range at the top where the motor can go no faster)
+    const double maxRpm
+        = m_config.readDouble(fmt::format("Axis{}MaxMotorRpm", axisNumber), 1'000.0);
+    const double motorMax = maxRpm
+        * m_config.readLong(fmt::format("Axis{}StepsPerRev", axisNumber), 1'000)
+        * std::abs(m->getConversionFactor());
+    const double max = std::min(maxRpm, motorMax);
+    const double min = std::clamp(
+        m_config.readDouble(fmt::format("Axis{}RapidMinSpeed", axisNumber), 10.0),
+        std::min(0.1, max),
+        max);
+    return min * std::pow(max / min, std::clamp(amount, 0.0, 1.0));
+}
+
+void Model::setRapidAmount(double amount)
+{
+    for (const int axisNumber : { 1, 2 }) {
+        const auto& state = axisState(axisNumber);
+        StepperMotor* m = motor(axisNumber);
+        if (!state.rapidInProgress || !state.rapidFollowsStick || !m->isRunning()
+            || m->isDecelerating()) {
+            continue;
+        }
+        // (Not for the smallest changes, as an old stick's reading wavers)
+        const double speed = rapidSpeed(axisNumber, amount);
+        const bool atEnd = amount <= 0.0 || amount >= 1.0;
+        const double change = std::abs(speed - m->getSpeed()) / speed;
+        if (change > (atEnd ? 0.001 : 0.03)) {
+            m->setSpeed(speed);
+        }
+    }
 }
 
 void Model::nudge(int axisNumber, AxisDirection direction, double mm)
