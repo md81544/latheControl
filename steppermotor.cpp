@@ -228,11 +228,8 @@ StepperMotor::StepperMotor(
                         ? m_backlashPosition == 0
                         : m_backlashPosition == m_backlashSize;
                     if (takenUp && m_busy && m_useRamping) {
-                        const double startRpm = m_maxRpm * RAMP_START_FRACTION;
-                        if (m_rpm > startRpm) {
-                            m_rampedRpm = startRpm;
-                            m_delay = calculateDelayValue(startRpm);
-                        }
+                        m_rampedRpm = std::min(m_maxRpm * RAMP_START_FRACTION, m_rpm.load());
+                        m_delay = calculateDelayValue(m_rampedRpm);
                     }
                 } else if (
                     m_busy && m_useRamping && m_decelerationRate > 0.0 && !m_following
@@ -255,6 +252,15 @@ StepperMotor::StepperMotor(
                     if (m_rampedRpm > m_rpm) {
                         m_rampedRpm = m_rpm.load();
                     }
+                    m_delay = calculateDelayValue(m_rampedRpm);
+                } else if (m_busy && m_useRamping && m_rampedRpm > m_rpm) {
+                    // The speed was lowered during the move (see setRpm()):
+                    // slow down to it, or to where the ramp starts if it's
+                    // below that, and from there straight to it
+                    const double rpm = m_rampedRpm - m_decelerationRate;
+                    const bool slowed = m_decelerationRate <= 0.0 || rpm <= m_rpm
+                        || rpm <= m_maxRpm * RAMP_START_FRACTION;
+                    m_rampedRpm = slowed ? m_rpm.load() : rpm;
                     m_delay = calculateDelayValue(m_rampedRpm);
                 }
                 // (Remember the delay while in the lock's scope. A take-up
@@ -331,6 +337,7 @@ void StepperMotor::goToStep(long step, bool noLock)
         // See setLimitPin()
         return;
     }
+    dropSlowingDown();
     m_direction = Direction::forward;
     if (step < m_currentReportedStep) {
         m_direction = Direction::reverse;
@@ -386,16 +393,24 @@ void StepperMotor::setRpm(double rpm, bool noLock)
     // A ramp starts at the ramped speed: until 2026-11-17 the delay was set
     // from the target speed here, so the first step of every ramped move went
     // at full speed, and only the next dropped back to start the ramp
-    const bool ramping = m_useRamping && rpm > m_rpm;
-    if (ramping) {
-        // We don't start ramping from zero
-        m_rampedRpm = m_maxRpm * RAMP_START_FRACTION;
-        if (m_rampedRpm > rpm) {
-            m_rampedRpm = rpm;
-        }
+    if (m_useRamping && rpm > m_rpm) {
+        // We don't start ramping from zero. During a move, the ramp carries
+        // on from the speed it's going at (until 31 Dec 2026 it went back to
+        // the ramp's start, so raising the speed slowed the motor first)
+        const double startRpm = m_maxRpm * RAMP_START_FRACTION;
+        m_rampedRpm = std::min(rpm, m_busy ? std::max(currentRpm(), startRpm) : startRpm);
+        m_delay = calculateDelayValue(m_rampedRpm);
+    } else if (
+        m_busy && m_useRamping && m_decelerationRate > 0.0 && !m_following && !m_synchronise
+        && currentRpm() > std::max(rpm, m_maxRpm * RAMP_START_FRACTION)) {
+        // Lowered during a move, with deceleration ramping: the motor thread
+        // slows down to it (m_rampedRpm, the speed it's going at, is above
+        // m_rpm meanwhile)
+    } else {
+        m_rampedRpm = m_useRamping ? std::min(m_rampedRpm.load(), rpm) : rpm;
+        m_delay = calculateDelayValue(rpm);
     }
     m_rpm = rpm;
-    m_delay = calculateDelayValue(ramping ? m_rampedRpm.load() : rpm);
     if (m_usingMockLinearScale) {
         // Keep the mock linear scale's speed in step with this motor
         const double motorSpeedMmPerSec = getSpeed() / 60.0;
@@ -589,9 +604,17 @@ bool StepperMotor::takingUpBacklash() const
 
 double StepperMotor::currentRpm() const
 {
-    // (Ramping, the speed is m_rampedRpm until it reaches m_rpm. m_rampedRpm
-    // isn't changed by slowing down without ramping, so it may be above m_rpm)
-    return m_useRamping ? std::min(m_rampedRpm.load(), m_rpm.load()) : m_rpm.load();
+    // (Ramping, the speed is m_rampedRpm until it reaches m_rpm, from below
+    // or, if the speed was lowered during the move, from above)
+    return m_useRamping ? m_rampedRpm.load() : m_rpm.load();
+}
+
+void StepperMotor::dropSlowingDown()
+{
+    if (m_rampedRpm > m_rpm) {
+        m_rampedRpm = m_rpm.load();
+        m_delay = calculateDelayValue(m_rpm);
+    }
 }
 
 double StepperMotor::stepsToSlowDown(double rpm) const
@@ -633,7 +656,15 @@ void StepperMotor::enableRamping(bool flag)
 {
     std::lock_guard lock(m_mtx);
     if (m_rampingSpeed != 0.0) {
+        if (flag && !m_useRamping && !m_busy && m_rpm > 0.0) {
+            // (The next move ramps, whatever was set while it was off)
+            m_rampedRpm = std::min(m_maxRpm * RAMP_START_FRACTION, m_rpm.load());
+            m_delay = calculateDelayValue(m_rampedRpm);
+        }
         m_useRamping = flag;
+        if (!flag) {
+            dropSlowingDown();
+        }
     }
 }
 
@@ -665,6 +696,7 @@ void StepperMotor::followTo(long endStep, std::function<long()> targetStep)
         || limitTrippedBeforeMove()) {
         return;
     }
+    dropSlowingDown();
     m_followTarget = std::move(targetStep);
     m_followStart = m_currentReportedStep;
     m_followEnd = endStep;

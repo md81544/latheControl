@@ -142,6 +142,11 @@ public:
         , m_config(config)
         , m_threadingAutoRetract(config.readBool("ThreadingAutoRetract", false))
     {
+        // (Now, rather than in initialise(), as the menu and the display are
+        // made before that)
+        if (axisCanTurnOff(config, 2) && config.readBool("Axis2StartsOff", false)) {
+            axisState(2).hold = AxisHold::Off;
+        }
     }
     // Stops the scale before the motors, and axis 2's motor before axis 1's
     // (see resetMotorThreads()), rather than leaving it to the members'
@@ -185,10 +190,20 @@ public:
     void stopAxisRamped(int axisNumber);
     // Moves with no end, until stopped: pressing the same key again (i.e. a
     // move or rapid while it's moving) stops it, slowing down first if the
-    // axis decelerates. A rapid is at the motor's full speed, and only when
-    // not in a mode. Axis 1's follow the taper or the thread, in those modes
+    // axis decelerates. A rapid is at the motor's full speed (or, from the
+    // gamepad's stick, as fast as its amount asks: see setRapidAmount()), and
+    // only when not in a mode. Axis 1's follow the taper or the thread, in those modes
     void move(int axisNumber, AxisDirection direction);
-    void rapid(int axisNumber, AxisDirection direction);
+    void rapid(
+        int axisNumber,
+        AxisDirection direction,
+        std::optional<double> amount = std::nullopt);
+    // Changes the speed of a rapid which was started with an amount, if one is
+    // running (and hasn't been released): from 0, the axis's slowest rapid
+    // (AxisNRapidMinSpeed), to 1, full speed. Each equal push of the stick
+    // multiplies the speed by the same amount, so there's fine control of the
+    // slow speeds
+    void setRapidAmount(double amount);
     // A short move by mm, at a tenth of the motor's full speed, which keys
     // wait for
     void nudge(int axisNumber, AxisDirection direction, double mm);
@@ -411,8 +426,9 @@ public:
     // axes, if any (see manualAxis()). Calls taking an axis number for an
     // axis that isn't there do nothing (see hasAxis())
     static constexpr int AXES = 4;
-    // Whether there's an axis numbered axisNumber: axes 1 and 2 always, and
-    // axes 3 and 4 if they're manual axes in the config
+    // Whether there's an axis numbered axisNumber: axes 1 and 2 always
+    // (unless axis 2 is turned off: see isAxisOff()), and axes 3 and 4 if
+    // they're manual axes in the config
     bool hasAxis(int axisNumber) const;
     // e.g. "Z" (Axis1Label in the config)
     std::string axisLabel(int axisNumber) const;
@@ -492,8 +508,10 @@ public:
     // empty, or it's there already). A manual axis has no motor, so the user
     // winds it there, with the distance to go shown meanwhile (see
     // manualAxisGoTo()); nothing blocks, and other axes may move at the same
-    // time; it warns if the slot's empty or there's no reading
-    void goToCurrentMemory(int axisNumber);
+    // time; it warns if the slot's empty or there's no reading.
+    // finishOnScale: false to stop where the motor's steps say, even if the
+    // axis's moves finish on the scale (see finishesOnScale())
+    void goToCurrentMemory(int axisNumber, bool finishOnScale = true);
     // Whether going to a slot on every axis (\ then Enter) includes this
     // axis: the motorised ones always, and a manual one unless
     // Axis3InSlotGoTo is false (e.g. the mill's Z, which the user won't move
@@ -762,7 +780,9 @@ public:
         // Being held again (see above)
         Reholding,
         // Held, but its position wasn't found again
-        PositionUnknown
+        PositionUnknown,
+        // Turned off, as it isn't being used (see isAxisOff())
+        Off
     };
     AxisHold axisHold(int axisNumber) const;
     // Whether the axis isn't held as usual (any of the other three)
@@ -773,6 +793,27 @@ public:
     std::string freeAxisRefusal(int axisNumber) const;
     // Frees it, or holds it again (or warns why not)
     void toggleAxisFree(int axisNumber);
+
+    // Turning axis 2 off while it isn't used, e.g. the mill's rotary table,
+    // which stays plugged in (the menu's System category; and it starts that
+    // way with Axis2StartsOff in the config). Its driver lets the motor go,
+    // it isn't shown, its commands leave the menu, its keys do nothing but
+    // say so, and calls for every axis skip it. Unlike a freed axis, it needs
+    // no scale, so nothing knows where it is afterwards: its memory slots
+    // are cleared, and once turned on again (which takes up its backlash, as
+    // at start-up) its position is unknown until it's zeroed or set.
+    // Whether the config allows it: only axis 2, with an enable pin and no
+    // scale (with one, it can be freed instead)
+    static bool axisCanTurnOff(const IConfigReader& config, int axisNumber);
+    bool isAxisOff(int axisNumber) const;
+    // Whether the axis is there to be shown and used: neither turned off,
+    // nor disabled in the config (DisableAxis2), nor a manual axis that
+    // isn't there
+    bool axisInUse(int axisNumber) const;
+    // Turns it off or on (or warns why not)
+    void toggleAxisOff(int axisNumber);
+    // Warns that the axis is off, and returns true, if it is
+    bool warnIfAxisOff(int axisNumber);
 #ifdef FAKE
     // Turns a freed axis's simulated scale's lead screw by hand (by mm of
     // its position), for the tests, and the fake build's nudge keys
@@ -1066,8 +1107,8 @@ private:
     std::vector<int> memoryAxes(int axisNumber) const;
     // A motorised axis's current slot, in steps, or nothing if it's not set
     std::optional<long> memoryStep(int axisNumber) const;
-    void axis1GoToCurrentMemory();
-    void axis2GoToCurrentMemory();
+    void axis1GoToCurrentMemory(bool finishOnScale);
+    void axis2GoToCurrentMemory(bool finishOnScale);
     void manualAxisGoToCurrentMemory(int axisNumber);
     // Starts a manual axis's go-to (see manualAxisGoTo()), or warns if
     // there's no reading
@@ -1141,6 +1182,8 @@ private:
         std::string status { "stopped" };
         bool fastReturning { false };
         bool rapidInProgress { false };
+        // Whether the rapid's speed follows the gamepad's stick
+        bool rapidFollowsStick { false };
         // The speed to go back to after a fast return or a rapid (axis 2's
         // is also used for X's speed around a taper)
         float previousSpeed { 40.f };
@@ -1172,6 +1215,8 @@ private:
         // lost), so the position can't be found from it: until zeroed or
         // set
         bool handPositionLost { false };
+        // It has been turned off, and its position not found since
+        bool wasOff { false };
         // (Null before initialise())
         std::unique_ptr<StepperMotor> motor;
         // (After the motor, so destroyed before it: a simulated scale reads
@@ -1590,6 +1635,8 @@ private:
     // because any of them is locked, in which case the warning says which to
     // unlock
     bool moveRefused(std::initializer_list<int> axisNumbers);
+    // Turns an axis which was off on again (see isAxisOff())
+    void turnAxisOn(int axisNumber);
     // Whether lockAxis() would refuse, as something is moving the axis
     bool lockRefused(int axisNumber) const;
     // Clears lockAxis()'s warning once the axis has stopped
@@ -1656,6 +1703,7 @@ private:
     ThreadingPassError threadingPassError() const;
     void threadingCheckSpeed();
     void threadingCheckMoveEnded();
+    double rapidSpeed(int axisNumber, double amount) const;
     double threadingMaxZSpeed() const;
     void setThreadingWarning(const std::string& warning, bool sticky);
 };

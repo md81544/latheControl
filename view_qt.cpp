@@ -47,6 +47,10 @@ constexpr int LOGICAL_WIDTH = 1280;
 constexpr float STATUS_GENERAL_X = 20;
 constexpr float STATUS_AXIS1_X = 350;
 constexpr float STATUS_AXIS2_X = 550;
+// How far apart the motorised axes' lines are, and the memory slots' rows
+// when the manual axes have some
+constexpr float AXIS_LINE_GAP = 60;
+constexpr float MANUAL_ROW_GAP = 26;
 constexpr float STATUS_CHUCK_X = 750;
 constexpr float STATUS_GAP = 30;
 constexpr int LOGICAL_HEIGHT = 720;
@@ -459,7 +463,7 @@ private:
         switch (qtKey) {
             case Qt::Key_Return:
             case Qt::Key_Enter:
-                return key::ENTER;
+                return (modifiers & Qt::ShiftModifier) ? key::ShiftENTER : key::ENTER;
             case Qt::Key_BracketLeft:
             case Qt::Key_BraceLeft:
                 return key::LBRACKET;
@@ -681,7 +685,7 @@ void ViewQt::initialise(const Model& model)
     };
 
     for (int n = 1; n <= 2; ++n) {
-        const float y = n == 1 ? 10.f : 70.f;
+        const float y = 10.f + (n - 1) * AXIS_LINE_GAP;
         Impl::AxisLine line;
         line.axisNumber = n;
         line.label = make(20, y, 60);
@@ -733,7 +737,7 @@ void ViewQt::initialise(const Model& model)
     const bool manualRows = d.axisLines.size() > 2;
     const float memoryY = manualRows ? 232.f : 250.f;
     const int memorySize = manualRows ? 25 : 30;
-    const float rowGap = manualRows ? 26.f : 30.f;
+    const float rowGap = manualRows ? MANUAL_ROW_GAP : 30.f;
     // (The values, 9 characters, right-aligned under each slot's label)
     const float columnWidth = 180.f;
     const float valuesX = manualRows ? 60.f + 9 * 0.6f * (30 - 25) : 60.f;
@@ -794,7 +798,10 @@ void ViewQt::initialise(const Model& model)
     // (Joystick support is only available on Linux)
     d.joystick = std::make_unique<Joystick>(
         model.config().read("JoystickDevice", "/dev/input/js0"),
-        parseButtonChord(model.config().read("JoystickMenuChord", "4,6")));
+        parseButtonChord(model.config().read("JoystickMenuChord", "4,6")),
+        JoystickKeyMapper::RapidRange {
+            .start = static_cast<float>(model.config().readDouble("JoystickRapidStart", 30.0)),
+            .full = static_cast<float>(model.config().readDouble("JoystickRapidFull", 95.0)) });
 
     QCoreApplication::processEvents();
 }
@@ -1007,7 +1014,7 @@ void ViewQt::Impl::layOutStatusLine(const Model& model)
         items.push_back(&axis1Status);
         usual.push_back(STATUS_AXIS1_X);
     }
-    if (!model.config().readBool("DisableAxis2", false)) {
+    if (model.axisInUse(2)) {
         items.push_back(&axis2Status);
         usual.push_back(STATUS_AXIS2_X);
     }
@@ -1350,7 +1357,7 @@ void ViewQt::Impl::drawLeaderHints(std::vector<DrawItem>& frame, const Model& mo
             title = model.axisLabel(1) + " then...";
             break;
         case KeyMode::Axis2:
-            title = model.axisLabel(2) + " then...";
+            title = model.axisLabel(2) + (model.isAxisOff(2) ? " is off (menu: System)" : " then...");
             break;
         case KeyMode::AxisAll:
             title = "\\ (both axes) then...";
@@ -1375,13 +1382,16 @@ void ViewQt::Impl::drawLeaderHints(std::vector<DrawItem>& frame, const Model& mo
     float y = panelY + 55.f;
     for (const Command* c : commands) {
         const bool available = isAvailable(*c, model);
+        const TextItem keyItem { QPointF(panelX + margin, y),
+                                 fontSize,
+                                 available ? YELLOW : unavailable,
+                                 followUpKeyName(c->key) };
+        frame.push_back(keyItem);
+        // (A key wider than its column, e.g. Shift+Enter, moves its
+        // description along)
+        const float descriptionX = std::max(keyColumnWidth, textWidth(keyItem) + 12.f);
         frame.push_back(
-            TextItem { QPointF(panelX + margin, y),
-                       fontSize,
-                       available ? YELLOW : unavailable,
-                       followUpKeyName(c->key) });
-        frame.push_back(
-            TextItem { QPointF(panelX + margin + keyColumnWidth, y),
+            TextItem { QPointF(panelX + margin + descriptionX, y),
                        fontSize,
                        available ? normal : unavailable,
                        c->description });
@@ -1435,6 +1445,11 @@ int ViewQt::getEvents()
     return m_impl->widget->takeKey();
 }
 
+std::optional<double> ViewQt::gamepadRapidAmount() const
+{
+    return m_impl->joystick->rapidAmount();
+}
+
 void ViewQt::openInput(
     Input::Type type,
     std::string_view prompt,
@@ -1478,6 +1493,16 @@ void ViewQt::updateDisplay(const Model& model)
         if (d.axisShown(model, 2)) {
             draw(d.axis2Status);
         }
+        // While axis 2 is off, what's below it moves up into its place: the
+        // manual axes' lines (unless the spindle's speed is between them),
+        // and its row in the memory slots
+        const bool axis2Off = model.isAxisOff(2);
+        const float linesUp
+            = axis2Off && model.config().readBool("DisableRpm", false) ? AXIS_LINE_GAP : 0.f;
+        const auto drawUp = [&frame](TextItem item, float up) {
+            item.position.ry() -= up;
+            frame.push_back(std::move(item));
+        };
         for (auto& line : d.axisLines) {
             if (!d.axisShown(model, line.axisNumber)) {
                 continue;
@@ -1492,13 +1517,14 @@ void ViewQt::updateDisplay(const Model& model)
                     : model.isAxisLocked(line.axisNumber)             ? QColor(90, 90, 90)
                                                                       : QColor(0, 192, 0);
             }
-            draw(line.label);
-            draw(line.position);
-            draw(line.units);
+            const float up = line.axisNumber >= Model::FIRST_MANUAL_AXIS ? linesUp : 0.f;
+            drawUp(line.label, up);
+            drawUp(line.position, up);
+            drawUp(line.units, up);
             if (model.manualAxis(line.axisNumber)) {
-                draw(line.status);
+                drawUp(line.status, up);
                 if (!line.goTo.text.empty()) {
-                    draw(line.goTo);
+                    drawUp(line.goTo, up);
                 }
             } else {
                 draw(line.speed);
@@ -1543,9 +1569,11 @@ void ViewQt::updateDisplay(const Model& model)
             const bool leader = model.getKeyMode() == axisKeyMode(row.axisNumber)
                 || model.getKeyMode() == KeyMode::AxisAll;
             row.label.colour = leader ? RED : QColor(128, 128, 128);
-            draw(row.label);
+            const float up
+                = axis2Off && row.axisNumber >= Model::FIRST_MANUAL_AXIS ? MANUAL_ROW_GAP : 0.f;
+            drawUp(row.label, up);
             for (const auto& value : row.values) {
-                draw(value);
+                drawUp(value, up);
             }
         }
         if (model.getMode() != Mode::None || model.isMeasuringTool()) {
@@ -1603,10 +1631,7 @@ ViewQt::Impl::AxisLine& ViewQt::Impl::axisLine(int axisNumber)
 
 bool ViewQt::Impl::axisShown(const Model& model, int axisNumber)
 {
-    if (axisNumber <= 2) {
-        return !model.config().readBool(fmt::format("DisableAxis{}", axisNumber), false);
-    }
-    return model.manualAxis(axisNumber) != nullptr;
+    return model.axisInUse(axisNumber);
 }
 
 void ViewQt::Impl::updateTextFromModel(const Model& model)

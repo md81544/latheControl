@@ -256,6 +256,9 @@ TEST_CASE("UI: keys are converted to key codes")
     REQUIRE(nextKey(view) == mgo::key::ASTERISK);
     QTest::keyClick(w, Qt::Key_Return);
     REQUIRE(nextKey(view) == mgo::key::ENTER);
+    QTest::qWait(120);
+    QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+    REQUIRE(nextKey(view) == mgo::key::ShiftENTER);
     QTest::keyClick(w, Qt::Key_Space);
     REQUIRE(nextKey(view) == mgo::key::SPACE);
     // Nothing else should be queued
@@ -4194,6 +4197,80 @@ TEST_CASE("UI: finishing moves on the scale")
     }
 }
 
+TEST_CASE("UI: Shift+Enter goes to a memory slot without finishing on the scale")
+{
+    ScaleTestModel t(
+        { { "Axis1ScaleRebase", "true" },
+          { "Axis1ScaleFinishMoves", "true" },
+          { "Axis1ScaleApproachMm", "0.35" } });
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    REQUIRE(t.runUntil([&] { return t.model.scalePositionMm(1).has_value(); }));
+    // Slot 0 is where it is now, and slot 1 is 1mm away
+    t.model.storePosition(1);
+    const double start = t.model.motorPosition(1);
+    t.model.selectNextMemorySlot();
+    t.model.goToPosition(1, start + 1.0);
+    REQUIRE(t.runUntil([&] {
+        return !t.model.isFinishingOnScale(1) && !t.model.isMotorRunning(1);
+    }));
+    t.model.storePosition(1);
+    const double end = t.model.motorPosition(1);
+    t.model.selectPreviousMemorySlot();
+    const int ended = t.model.scaleFinishesEnded();
+
+    SECTION("On its own")
+    {
+        QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+        t.controller.tick();
+    }
+    SECTION("After the axis's leader key")
+    {
+        QTest::keyClick(w, Qt::Key_Z);
+        t.controller.tick();
+        QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+        t.controller.tick();
+    }
+    SECTION("On every axis")
+    {
+        QTest::keyClick(w, Qt::Key_Backslash);
+        t.controller.tick();
+        QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+        t.controller.tick();
+    }
+    REQUIRE(t.model.isMotorRunning(1));
+    REQUIRE(!t.model.isFinishingOnScale(1));
+    // It goes all the way (not stopping short for the approach), and that's it
+    REQUIRE(t.runUntil([&] { return !t.model.isMotorRunning(1); }));
+    REQUIRE(t.model.motorPosition(1) == Approx(start).margin(0.011));
+    REQUIRE(!t.model.isFinishingOnScale(1));
+    REQUIRE(t.model.scaleFinishesEnded() == ended);
+    // The setting hasn't changed: Enter still finishes on the scale
+    REQUIRE(t.model.finishesOnScale(1));
+    t.model.selectNextMemorySlot();
+    QTest::qWait(120);
+    QTest::keyClick(w, Qt::Key_Return);
+    t.controller.tick();
+    REQUIRE(t.model.isFinishingOnScale(1));
+    REQUIRE(t.runUntil([&] { return !t.model.isFinishingOnScale(1); }));
+    REQUIRE(t.model.motorPosition(1) == Approx(end).margin(0.011));
+}
+
+TEST_CASE("UI: Shift+Enter is Enter where Enter isn't a go-to")
+{
+    // In the menu it chooses, as Enter does
+    ScaleTestModel t;
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    press(w, t.controller, Qt::Key_Tab);
+    REQUIRE(t.controller.isMenuOpen());
+    press(w, t.controller, Qt::Key_Y);
+    // (System's first command is always available: choosing it closes the menu)
+    QTest::keyClick(w, Qt::Key_Return, Qt::ShiftModifier);
+    t.controller.tick();
+    REQUIRE(!t.controller.isMenuOpen());
+}
+
 TEST_CASE("UI: finishing on the scale with an approach never goes past the target")
 {
     // The table runs 0.05mm ahead of the motor's steps (as on the mill, where
@@ -4834,4 +4911,206 @@ TEST_CASE("UI: an axis can't be freed without an enable pin, and 0 isn't one")
         REQUIRE(t.model.axisHold(1) == mgo::Model::AxisHold::Held);
         REQUIRE(t.model.getWarning() == "Z has no enable pin (Axis1GpioEnablePin)");
     }
+}
+
+namespace {
+
+// As the mill: A is a rotary table with an enable pin and no scale, which
+// starts off, and Y and Z are manual
+std::map<std::string, std::string> axis2StartsOff(std::map<std::string, std::string> extra = {})
+{
+    extra.insert(
+        { { "Axis2GpioEnablePin", "16" },
+          { "Axis2StartsOff", "true" },
+          { "Axis2DisplayUnits", "deg" },
+          { "Axis2BacklashCompensationSteps", "100" },
+          { "Axis2SpeedPreset2", "600" },
+          { "Axis1Label", "X" },
+          { "Axis2Label", "A" },
+          { "Axis1Leader", "120" },
+          { "Axis2Leader", "99" },
+          { "DisableRpm", "true" },
+          { "GearCutting", "true" },
+          { "Axis3Kind", "manual" },
+          { "Axis3Label", "Y" },
+          { "Axis3Leader", "121" },
+          { "Axis3Scale", "serial" },
+          { "Axis3ScaleCountsPerMm", "100" },
+          { "Axis4Kind", "manual" },
+          { "Axis4Label", "Z" },
+          { "Axis4Leader", "122" },
+          { "Axis4Scale", "serial" },
+          { "Axis4ScaleCountsPerMm", "100" } });
+    return extra;
+}
+
+bool hasCommand(const std::vector<mgo::Command>& commands, int k)
+{
+    return std::ranges::any_of(commands, [k](const auto& c) { return c.key == k; });
+}
+
+// Tab, Y (System), A, and Tab to close the menu
+void toggleAxis2FromMenu(QWidget* w, mgo::Controller& controller)
+{
+    for (const auto k : { Qt::Key_Tab, Qt::Key_Y, Qt::Key_A, Qt::Key_Tab }) {
+        press(w, controller, k);
+    }
+}
+
+} // namespace
+
+TEST_CASE("UI: axis 2 starts off, and is turned on and off from the menu")
+{
+    ScaleTestModel t(axis2StartsOff());
+    QWidget* w = mainWindow();
+    REQUIRE(w);
+    REQUIRE(t.model.isAxisOff(2));
+    REQUIRE(!t.model.axisInUse(2));
+    REQUIRE(t.gpio.enablePinState(1) == mgo::PinState::high);
+    t.controller.tick();
+    snapshot(w, "axis2_off");
+
+    // Its keys do nothing but say so (nor does the key after its leader do
+    // what it would alone), including a key for its slots
+    press(w, t.controller, Qt::Key_Up);
+    REQUIRE(!t.model.isMotorRunning(2));
+    REQUIRE(t.model.getWarning() == "A is off: turn it on first (menu: System)");
+    t.model.clearWarning();
+    press(w, t.controller, Qt::Key_C);
+    press(w, t.controller, Qt::Key_Z);
+    REQUIRE(t.model.getKeyMode() == mgo::KeyMode::None);
+    REQUIRE(t.model.getWarning() == "A is off: turn it on first (menu: System)");
+    REQUIRE(t.model.gearCuttingUnavailable() == "A is off: turn it on first (menu: System)");
+    t.model.clearWarning();
+
+    // Those for every axis skip it, without a warning
+    press(w, t.controller, Qt::Key_M);
+    REQUIRE(t.model.getMemory(1, 0));
+    REQUIRE(!t.model.getMemory(2, 0));
+    t.model.zeroAllAxes();
+    REQUIRE(t.model.isAxisOff(2));
+    REQUIRE(t.model.getWarning().empty());
+
+    // On: its backlash is taken up, then its position is unknown
+    toggleAxis2FromMenu(w, t.controller);
+    REQUIRE(!t.model.isAxisOff(2));
+    REQUIRE(t.gpio.enablePinState(1) == mgo::PinState::low);
+    REQUIRE(t.runUntil(
+        [&] { return t.model.axisHold(2) == mgo::Model::AxisHold::PositionUnknown; }));
+    REQUIRE(t.model.getFaultMessage() == "A POSITION UNKNOWN after being off: zero or set A");
+    // (The Tab which closes the menu waited for the take-up, as keys do)
+    t.controller.tick();
+    REQUIRE(!t.controller.isMenuOpen());
+    t.model.goToPosition(2, 1.0);
+    REQUIRE(!t.model.isMotorRunning(2));
+    press(w, t.controller, Qt::Key_C);
+    press(w, t.controller, Qt::Key_Z);
+    REQUIRE(t.model.axisHold(2) == mgo::Model::AxisHold::Held);
+    REQUIRE(t.model.getFaultMessage().empty());
+    REQUIRE(t.model.motorPosition(2) == Approx(0.0));
+    t.model.goToPosition(2, 0.5);
+    REQUIRE(t.runUntil([&] { return !t.model.isMotorRunning(2); }));
+    REQUIRE(t.model.motorPosition(2) == Approx(0.5).margin(0.002));
+    t.model.storePosition(2);
+    REQUIRE(t.model.getMemory(2, 0));
+    t.controller.tick();
+    snapshot(w, "axis2_on");
+
+    // Off again: its slots are cleared, and an undo doesn't bring them back
+    toggleAxis2FromMenu(w, t.controller);
+    REQUIRE(t.model.isAxisOff(2));
+    REQUIRE(t.gpio.enablePinState(1) == mgo::PinState::high);
+    t.model.undoMemory();
+    toggleAxis2FromMenu(w, t.controller);
+    REQUIRE(t.runUntil(
+        [&] { return t.model.axisHold(2) == mgo::Model::AxisHold::PositionUnknown; }));
+    REQUIRE(!t.model.getMemory(2, 0));
+}
+
+TEST_CASE("UI: axis 2 can't be turned off while a motor runs, or in a mode")
+{
+    ScaleTestModel t(axis2StartsOff({ { "Axis2StartsOff", "false" } }));
+    REQUIRE(!t.model.isAxisOff(2));
+    t.model.goToPosition(1, 5.0);
+    REQUIRE(t.model.isMotorRunning(1));
+    t.model.toggleAxisOff(2);
+    REQUIRE(!t.model.isAxisOff(2));
+    REQUIRE(t.model.getWarning() == "Stop the motors before turning A on or off");
+    t.model.stopAllMotors();
+    t.model.changeMode(mgo::Mode::MultiPass);
+    t.model.toggleAxisOff(2);
+    REQUIRE(!t.model.isAxisOff(2));
+    t.model.changeMode(mgo::Mode::None);
+    t.model.toggleAxisOff(2);
+    REQUIRE(t.model.isAxisOff(2));
+}
+
+TEST_CASE("UI: a multi-pass along axis 1 runs with axis 2 off, but can't move it")
+{
+    ScaleTestModel t(axis2StartsOff());
+    t.model.storePosition(1);
+    t.model.changeMode(mgo::Mode::MultiPass);
+    mgo::MultiPassSetup setup;
+    setup.startMemory = 0;
+    setup.cutDistance = 1.0;
+    setup.feedPerPass = 0.1;
+    setup.feedInfeed = 0.5;
+    REQUIRE(t.model.setMultiPassSetup(setup).starts_with("A is off"));
+    setup.feedInfeed = 0.0;
+    setup.retract = true;
+    REQUIRE(t.model.setMultiPassSetup(setup).starts_with("A is off"));
+    setup.retract = false;
+    REQUIRE(t.model.setMultiPassSetup(setup).empty());
+    // (From elsewhere, so it moves to the start first)
+    t.model.goToPosition(1, 0.5);
+    REQUIRE(t.runUntil([&] { return !t.model.isMotorRunning(1); }));
+    const double a = t.model.motorPosition(2);
+    t.model.multiPassGo();
+    REQUIRE(t.runUntil([&] { return t.model.multiPassAtStart() && !t.model.multiPassMovingToStart(); }));
+    REQUIRE(!t.model.getIsAxis2Retracted());
+    t.model.multiPassGo();
+    REQUIRE(t.model.multiPass().inProgress());
+    REQUIRE(t.runUntil(
+        [&] { return t.model.multiPass().state() == mgo::MultiPass::State::Finished; }));
+    REQUIRE(t.model.motorPosition(2) == Approx(a));
+}
+
+TEST_CASE("UI: the menu while axis 2 is off, and which configs can turn it off")
+{
+    const MapConfigReader config { axis2StartsOff() };
+    const auto on = mgo::buildCommands(config);
+    const auto off
+        = mgo::buildCommands(config, mgo::DisplayUnits::Metric, false, false, false, true);
+    for (const int k : { mgo::key::a2_z, mgo::key::a2_ENTER, mgo::key::UP, mgo::key::aAll_f }) {
+        REQUIRE(hasCommand(on, k));
+        REQUIRE(!hasCommand(off, k));
+    }
+    for (const int k : { mgo::key::m,
+                         mgo::key::aAll_ENTER,
+                         mgo::key::multiPassMode,
+                         mgo::key::gearCuttingMode,
+                         mgo::key::toggleAxis2Off }) {
+        REQUIRE(hasCommand(on, k));
+        REQUIRE(hasCommand(off, k));
+    }
+    const auto description = [](const auto& commands, int k) {
+        return std::ranges::find_if(commands, [k](const auto& c) { return c.key == k; })
+            ->description;
+    };
+    REQUIRE(description(off, mgo::key::toggleAxis2Off) == "A axis is OFF");
+    REQUIRE(description(on, mgo::key::toggleAxis2Off) == "A axis is ON");
+    REQUIRE(description(off, mgo::key::aAll_ENTER) == "Go to slot: X, Y and Z");
+
+    // Only with an enable pin, and no scale
+    for (const auto& extra : std::vector<std::map<std::string, std::string>> {
+             { { "Axis2GpioEnablePin", "" } }, { { "Axis2Scale", "serial" } } }) {
+        const MapConfigReader other { axis2StartsOff(extra) };
+        REQUIRE(!mgo::Model::axisCanTurnOff(other, 2));
+        REQUIRE(!hasCommand(mgo::buildCommands(other), mgo::key::toggleAxis2Off));
+    }
+    // The mill's can, and starts off; the lathe's X can't
+    const mgo::ConfigReader mill("lc_mill.cfg");
+    REQUIRE(mgo::Model::axisCanTurnOff(mill, 2));
+    REQUIRE(mill.readBool("Axis2StartsOff", false));
+    REQUIRE(!mgo::Model::axisCanTurnOff(mgo::ConfigReader("lc.cfg"), 2));
 }

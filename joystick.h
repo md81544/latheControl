@@ -50,6 +50,22 @@ public:
     void setMenuChord(unsigned button1, unsigned button2);
     static constexpr auto CHORD_WINDOW = std::chrono::milliseconds(150);
 
+    // The right stick's rapids: how far over it must be (as a percentage) to
+    // start one, at the axis's slowest rapid speed, and to reach full speed.
+    // In between, the speed follows the stick (see rapidAmount()). If full
+    // isn't above start, rapids are always at full speed
+    struct RapidRange {
+        float start { 30.f };
+        float full { 95.f };
+        // The rapid stops once the stick comes back past here (a little below
+        // the start, so it doesn't stop and start with the stick held there)
+        float release() const { return start - 5.f; }
+    };
+    void setRapidRange(RapidRange range);
+    // While the right stick is held over for a rapid, how far between
+    // RapidRange's start (0) and full (1) it is. Otherwise nothing
+    std::optional<double> rapidAmount() const;
+
     // Processes a batch of events (i.e. all those that have arrived since the
     // last call; possibly none) and returns any resulting key codes. now is
     // the current time; this should be called regularly, even if there are
@@ -63,6 +79,9 @@ public:
 private:
     int buttonKey(unsigned button) const;
     int stateKey();
+    int rapidKey();
+    // How far over the stick is, the way it was pushed. Only with m_rapid set
+    float rapidPosition() const;
     bool isChordButton(unsigned button) const;
 
     std::optional<std::pair<unsigned, unsigned>> m_menuChord;
@@ -74,8 +93,15 @@ private:
     std::array<float, static_cast<std::size_t>(JoystickAxis::Count)> m_axes {};
     float m_previousX { 0.f };
     float m_previousY { 0.f };
-    float m_previousZ { 0.f };
-    float m_previousR { 0.f };
+    RapidRange m_rapidRange;
+    // The rapid the right stick is held over for, if any
+    struct Rapid {
+        JoystickAxis axis;
+        bool positive;
+    };
+    std::optional<Rapid> m_rapid;
+    // The right stick must come back to the centre before another rapid
+    bool m_rapidNeedsCentring { false };
 };
 
 // Reads a Linux joystick device (e.g. /dev/input/js0) without blocking, and
@@ -85,16 +111,20 @@ private:
 class Joystick {
 public:
     // menuChord: two buttons which, pressed together, open the menu (none if
-    // not set). See JoystickKeyMapper::setMenuChord()
+    // not set). See JoystickKeyMapper::setMenuChord(). rapidRange: see
+    // JoystickKeyMapper::RapidRange
     explicit Joystick(
         std::string devicePath,
-        std::optional<std::pair<unsigned, unsigned>> menuChord = std::nullopt);
+        std::optional<std::pair<unsigned, unsigned>> menuChord = std::nullopt,
+        JoystickKeyMapper::RapidRange rapidRange = {});
     ~Joystick();
     Joystick(const Joystick&) = delete;
     Joystick& operator=(const Joystick&) = delete;
 
     // Returns the key codes for any joystick events since the last call
     std::vector<int> poll();
+    // As of the last poll(): see JoystickKeyMapper::rapidAmount()
+    std::optional<double> rapidAmount() const { return m_mapper.rapidAmount(); }
 
 private:
     void tryOpen();

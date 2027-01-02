@@ -237,6 +237,7 @@ constexpr int toolEdit = 7026; // tool library: the current tool's description a
 constexpr int boltHoleMode = 7028; // bolt hole mode (mill)
 // Choose axis 1's backlash compensation from its measurements
 constexpr int finishAxis1Backlash = 7029;
+constexpr int toggleAxis2Off = 7030; // axis 2 (e.g. the mill's rotary table): on / off
 
 // Joystick specific "keys"
 // Note some joystick commands just return regular keycodes.
@@ -262,6 +263,9 @@ constexpr int ALT = 0x100000;
 // buttons are never menu hotkeys); the controller removes it before acting on
 // a key
 constexpr int JOYSTICK = 0x200000;
+// Shift, for the keys which don't have a code of their own with it (letters
+// do: key::A)
+constexpr int SHIFT = 0x400000;
 
 constexpr int CtrlQ = key::q | CTRL; // quit
 // The memory slots' clipboard, as in an editor: copy, cut and paste the
@@ -287,6 +291,12 @@ constexpr int a3_CtrlV = CtrlV + 0x8000;
 constexpr int a4_CtrlC = CtrlC + 0x20000;
 constexpr int a4_CtrlX = CtrlX + 0x20000;
 constexpr int a4_CtrlV = CtrlV + 0x20000;
+// Go to the current memory slot as Enter does, but without finishing on the
+// scale. (Wherever Enter does something else, Shift+Enter does the same)
+constexpr int ShiftENTER = key::ENTER | SHIFT;
+constexpr int a1_ShiftENTER = ShiftENTER + 0x1000;
+constexpr int a2_ShiftENTER = ShiftENTER + 0x2000;
+constexpr int aAll_ShiftENTER = ShiftENTER + 0x4000;
 constexpr int AltW = key::w | ALT; // big nudge
 constexpr int AltA = key::a | ALT; // big nudge
 constexpr int AltS = key::s | ALT; // big nudge

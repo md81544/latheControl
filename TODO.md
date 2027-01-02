@@ -26,6 +26,11 @@ notes.
   Pis' keyboards (the desktop mustn't take any of them first).
   → [Memory slot clipboard](#memory-slot-clipboard)
 
+- Rapids at a variable speed from the gamepad's right stick: creeping at the
+  slowest, the speed following the stick smoothly both ways, and stopping
+  as soon as it's let go. Tune `JoystickRapidStart` and `AxisNRapidMinSpeed`.
+  → [Variable-speed rapids](#variable-speed-rapids)
+
 #### Lathe
 - The Z scale's checks are on (23 Nov 2026): at rest, `Axis1ScaleWarnMm`
   0.2 and `Axis1ScaleFaultMm` 5; moving, `Axis1ScaleStallMm` and
@@ -49,6 +54,9 @@ notes.
   → [Tool library](#tool-library)
 
 #### Mill
+- A off at start-up, and turned on and off from the menu: its motor goes
+  slack and holds again, and its first moves after being turned on and
+  zeroed are right. → [Enable pins](#enable-pins)
 - A manual go-to staying after it arrives: cut by cut down to a depth, the
   ticks and alert on each approach, quiet pulling back out; bolt holes
   still wait for Y to settle. → [Ticks nearing a target](#ticks-nearing-a-target)
@@ -63,6 +71,8 @@ notes.
   → [An array of axes](#an-array-of-axes)
 - `=` and `-` (and the presets) change X's speed during a go-to finishing
   on the scale, e.g. between memory slots. → [Using the mill scales](#using-the-mill-scales)
+- `Shift+Enter` between two slots off the ends of the work: no wait at
+  either end. → [Using the mill scales](#using-the-mill-scales)
 - The ticks while finishing on the scale (one at the first stop and one
   per move after, a double tick at
   the end): loud enough, and easy to tell from Y's and Z's.
@@ -1509,6 +1519,25 @@ notes.
     - Related idea, for sizing: after setting the measured diameter, type the
       target diameter and X moves straight to it
 
+#### Variable-speed rapids
+
+- **Added on 31 Dec 2026, not yet tried on either machine.** The gamepad's
+      right stick was all or nothing (99% over). Now the speed follows it,
+      from `AxisNRapidMinSpeed` at `JoystickRapidStart` to full speed at
+      `JoystickRapidFull`. The first idea was to start at 75%, so it couldn't
+      be knocked, but the mill's stick has little movement between 75% and
+      100%, so it starts at 30% instead, at a creep.
+    - The speed is geometric (each equal push multiplies it), as most of the
+      control is wanted at the slow end.
+    - It isn't sent as keys: the controller takes one a tick, so a stream of
+      speeds would delay the stick's release (see
+      `IView::gamepadRapidAmount()`).
+    - `StepperMotor::setRpm()` used to restart the ramp from 40% of the
+      maximum when the speed was raised during a move, and drop at once when
+      it was lowered. It now ramps from the speed it's going at, and slows
+      down at the deceleration ramp's rate, if that's on (so on the mill's X,
+      not the lathe). This applies to any speed change during a move.
+
 #### X stalls near the ends of the table
 
 - **X stalls on Alt+arrow rapids near the table's ends (mill, 19 Nov
@@ -1806,6 +1835,15 @@ notes.
 #### Enable pins
 
 - Support the enable pin for each motor
+    - **Turning A off (27 Dec 2026; not yet tried on the mill):** the rotary
+      table is always plugged in but seldom used, so A's line was clutter.
+      The menu's System category turns it off and on, and `Axis2StartsOff`
+      (true in lc_mill.cfg) starts it off. It's the driver's ENA and the
+      display together. With no scale, its position is lost, so its memory
+      slots are cleared when it goes off, and it must be zeroed or set once
+      it's on. Its backlash is taken up when it's turned on (rather than at
+      start-up), as the slack could be either way. Only for axis 2 with an
+      enable pin and no scale: X has its scale, and is freed instead
     - **Done (14 Dec 2026), and tried on the mill the same day, where it
       all worked:** freeing an axis
       to turn it by hand (its leader then F6, or the menu's System
@@ -3012,6 +3050,14 @@ notes.
       Z's ticks (sounds/make_scale_finish_sounds.py). The tick at the first
       stop was added the same day: that silent wait (about 2 s on the mill)
       was where keys had seemed dead
+    - **Done (27 Dec 2026), not yet tried on the mill: `Shift+Enter`, a
+      rough go to.** Facing a workpiece to height, back and forth between
+      two slots off its ends, waited for the scale at each end for nothing
+      (the user pressed Space each time to skip it). `Shift+Enter` goes to
+      the slot without finishing on the scale (`goToCurrentMemory()`'s
+      `finishOnScale`). Decided against a shortcut for the menu's toggle: it
+      could be left off by mistake, and the next pocket's end walls would be
+      out. The fast return already skipped it, but is too fast to cut
     - **Found (14 Nov 2026): X's pulley was slipping** on the stepper's
       shaft (perhaps from all that running against the lock). Tightening
       its two grub screws made repeatability far better. The backlash

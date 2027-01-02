@@ -41,13 +41,20 @@ char categoryHotkey(const std::string& category);
 // units: the display units, used in commands' descriptions (e.g. nudge amounts)
 // threadingAutoRetract: whether it's on, as the menu shows (see
 // Model::threadingAutoRetract()); likewise axis1FinishOnScale (see
-// Model::axis1FinishesOnScale())
+// Model::axis1FinishesOnScale()). axis2Off: axis 2 is turned off, so its
+// commands are left out (see Model::isAxisOff())
 std::vector<Command> buildCommands(
     const IConfigReader& config,
     DisplayUnits units = DisplayUnits::Metric,
     bool threadingAutoRetract = false,
     bool axis1FinishOnScale = false,
-    bool axis2FinishOnScale = false);
+    bool axis2FinishOnScale = false,
+    bool axis2Off = false);
+
+// Whether a key needs axis 2, so does nothing while it's off (see
+// Model::isAxisOff()). (Not keys for every axis, which skip it, nor
+// multi-pass mode, whose passes needn't move it)
+bool keyNeedsAxis2(int key);
 
 // Whether a key is allowed in the current mode (e.g. no X motion while X is
 // retracted, nor a mode's keys if the config disables it). Used by the

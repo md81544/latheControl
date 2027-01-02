@@ -62,7 +62,10 @@ public:
     void zeroPosition();
     // Go to a specific step
     void goToStep(long step, bool noLock = false);
-    // Set motor speed in RPM (i.e. doesn't care about gearing)
+    // Set motor speed in RPM (i.e. doesn't care about gearing). During a move,
+    // with ramping, it speeds up from the speed it's going at, and with
+    // deceleration ramping (see setDecelerationRamping()) it slows down at that
+    // rate too. Otherwise a lower speed is used at once
     void setRpm(double rpm, bool noLock = false);
     // Set motor speed in units/min, (i.e. after gearing)
     void setSpeed(double speed, bool noLock = false);
@@ -288,6 +291,9 @@ private:
     bool takingUpBacklash() const;
     // How fast the motor is stepping now (rpm)
     double currentRpm() const;
+    // If the last move ended while still slowing down to a lowered speed (see
+    // setRpm()), goes to that speed at once, so the next doesn't start faster
+    void dropSlowingDown();
     // How many steps it takes to slow down from rpm to where the ramp starts
     double stepsToSlowDown(double rpm) const;
     bool m_useRamping { true };

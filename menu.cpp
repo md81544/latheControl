@@ -89,6 +89,10 @@ Menu::Action Menu::handleKey(int k, const Model& model, bool fromJoystick)
     if (k == key::None) {
         return {};
     }
+    // (Shift+Enter only differs from Enter outside the menu)
+    if (k == key::ShiftENTER) {
+        k = key::ENTER;
+    }
     if (k == key::TAB) {
         close();
         return {};

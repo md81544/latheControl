@@ -27,6 +27,7 @@ public:
     void runEventLoop(std::chrono::milliseconds interval, std::function<void()> tick) override;
     void quitEventLoop() override;
     int getEvents() override;
+    std::optional<double> gamepadRapidAmount() const override;
     void openInput(
         Input::Type type,
         std::string_view prompt,

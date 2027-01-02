@@ -287,6 +287,14 @@ void Model::initialise()
     }
     configureAlarm(*motor(2), m_config, "Axis2");
     configureEnable(*motor(2), m_config, "Axis2");
+    if (isAxisOff(2)) {
+        motor(2)->setFree(true);
+        MGOLOG(fmt::format("{} starts off (Axis2StartsOff)", axisLabel(2)));
+    } else if (m_config.readBool("Axis2StartsOff", false)) {
+        MGOLOG(
+            "*** Warning *** Axis2StartsOff ignored: it needs Axis2GpioEnablePin, and no scale on "
+            "axis 2");
+    }
     configureLimitSwitch(*motor(2), m_config);
     if (const std::string pin = m_config.read("LimitSwitchPin", ""); !pin.empty()) {
         MGOLOG(
@@ -407,7 +415,10 @@ void Model::initialise()
             xBacklashCompensation));
     axis1GoToStep(zBacklashCompensation);
     motor(1)->setBacklashCompensation(zBacklashCompensation, zBacklashCompensation);
-    motor(2)->goToStep(xBacklashCompensation);
+    // (If it starts off, that's done when it's turned on)
+    if (!isAxisOff(2)) {
+        motor(2)->goToStep(xBacklashCompensation);
+    }
     motor(2)->setBacklashCompensation(xBacklashCompensation, xBacklashCompensation);
     motor(1)->wait();
     motor(2)->wait();
@@ -796,7 +807,9 @@ std::string Model::getFaultMessage() const
             message += "  ";
         }
         const std::string label = axisLabel(n);
-        message += axisState(n).handPositionLost
+        message += axisState(n).wasOff
+            ? fmt::format("{} POSITION UNKNOWN after being off: zero or set {}", label, label)
+            : axisState(n).handPositionLost
             ? fmt::format("{} POSITION UNKNOWN after being freed: zero or set {}", label, label)
             : fmt::format(
                   "{} POSITION UNKNOWN after being freed: re-base {} from its scale, or zero or "
@@ -1321,7 +1334,7 @@ void Model::axis1GoToOffset(double offset)
     axisState(1).status = fmt::format("To rel {}", offset);
 }
 
-void Model::axis1GoToCurrentMemory()
+void Model::axis1GoToCurrentMemory(bool finishOnScale)
 {
     const auto step = memoryStep(1);
     if (!step || *step == motorStep(1)) {
@@ -1332,6 +1345,10 @@ void Model::axis1GoToCurrentMemory()
     }
     stopAxis(1);
     axisState(1).status = "returning";
+    if (!finishOnScale) {
+        axis1GoToStep(*step);
+        return;
+    }
     // (With a scale: see finishesOnScale(1))
     const FinishStart start = prepareFinish(1, *step);
     // (If threading, this waits for zero degrees on the chuck before starting)
@@ -1458,7 +1475,7 @@ void Model::axis2SynchroniseOff()
     motor(2)->synchroniseOff();
 }
 
-void Model::axis2GoToCurrentMemory()
+void Model::axis2GoToCurrentMemory(bool finishOnScale)
 {
     const auto step = memoryStep(2);
     if (!step || *step == motor(2)->getCurrentStep()) {
@@ -1469,6 +1486,10 @@ void Model::axis2GoToCurrentMemory()
     }
     stopAxis(2);
     axisState(2).status = "returning";
+    if (!finishOnScale) {
+        motor(2)->goToStep(*step);
+        return;
+    }
     // (With a scale: see finishesOnScale(2))
     const FinishStart start = prepareFinish(2, *step);
     motor(2)->goToStep(start.firstStep);
@@ -1477,7 +1498,7 @@ void Model::axis2GoToCurrentMemory()
 
 bool Model::axis2CanRetract() const
 {
-    return !m_config.readBool("DisableAxis2", false) && !motor(2)->isRunning()
+    return axisInUse(2) && !motor(2)->isRunning()
         && m_mode != Mode::Taper;
 }
 
@@ -2231,9 +2252,11 @@ std::string Model::axisStatus(int axisNumber) const
         case AxisHold::Free:
             return "FREE: turn by hand";
         case AxisHold::Reholding:
-            return "holding again";
+            return axisState(axisNumber).wasOff ? "turning on" : "holding again";
         case AxisHold::PositionUnknown:
             return "position unknown";
+        case AxisHold::Off:
+            return "off";
     }
     if (axisNumber == 1 && m_backlashMeasurement) {
         return fmt::format(
@@ -2318,7 +2341,7 @@ unsigned Model::getMemorySize() const
 bool Model::hasAxis(int axisNumber) const
 {
     if (axisNumber == 1 || axisNumber == 2) {
-        return true;
+        return !isAxisOff(axisNumber);
     }
     return manualAxis(axisNumber) != nullptr;
 }
@@ -2536,7 +2559,7 @@ void Model::move(int axisNumber, AxisDirection direction)
     }
 }
 
-void Model::rapid(int axisNumber, AxisDirection direction)
+void Model::rapid(int axisNumber, AxisDirection direction, std::optional<double> amount)
 {
     // Don't allow rapids if in a mode;
     if (m_mode != Mode::None) {
@@ -2554,8 +2577,47 @@ void Model::rapid(int axisNumber, AxisDirection direction)
     StepperMotor* m = motor(axisNumber);
     axisState(axisNumber).previousSpeed = m->getSpeed();
     axisState(axisNumber).rapidInProgress = true;
-    m->setSpeed(m->getMaxRpm());
+    axisState(axisNumber).rapidFollowsStick = amount.has_value();
+    m->setSpeed(amount ? rapidSpeed(axisNumber, *amount) : m->getMaxRpm());
     move(axisNumber, direction);
+}
+
+double Model::rapidSpeed(int axisNumber, double amount) const
+{
+    const StepperMotor* m = motor(axisNumber);
+    // (In units/min. The keyboard's rapids use the maximum rpm as units/min,
+    // limited to what the motor can do: this is that speed, so the stick has
+    // no dead range at the top where the motor can go no faster)
+    const double maxRpm
+        = m_config.readDouble(fmt::format("Axis{}MaxMotorRpm", axisNumber), 1'000.0);
+    const double motorMax = maxRpm
+        * m_config.readLong(fmt::format("Axis{}StepsPerRev", axisNumber), 1'000)
+        * std::abs(m->getConversionFactor());
+    const double max = std::min(maxRpm, motorMax);
+    const double min = std::clamp(
+        m_config.readDouble(fmt::format("Axis{}RapidMinSpeed", axisNumber), 10.0),
+        std::min(0.1, max),
+        max);
+    return min * std::pow(max / min, std::clamp(amount, 0.0, 1.0));
+}
+
+void Model::setRapidAmount(double amount)
+{
+    for (const int axisNumber : { 1, 2 }) {
+        const auto& state = axisState(axisNumber);
+        StepperMotor* m = motor(axisNumber);
+        if (!state.rapidInProgress || !state.rapidFollowsStick || !m->isRunning()
+            || m->isDecelerating()) {
+            continue;
+        }
+        // (Not for the smallest changes, as an old stick's reading wavers)
+        const double speed = rapidSpeed(axisNumber, amount);
+        const bool atEnd = amount <= 0.0 || amount >= 1.0;
+        const double change = std::abs(speed - m->getSpeed()) / speed;
+        if (change > (atEnd ? 0.001 : 0.03)) {
+            m->setSpeed(speed);
+        }
+    }
 }
 
 void Model::nudge(int axisNumber, AxisDirection direction, double mm)
@@ -2966,14 +3028,14 @@ void Model::undoMemory()
     MGOLOG("Memory: undone");
 }
 
-void Model::goToCurrentMemory(int axisNumber)
+void Model::goToCurrentMemory(int axisNumber, bool finishOnScale)
 {
     switch (axisNumber) {
         case 1:
-            axis1GoToCurrentMemory();
+            axis1GoToCurrentMemory(finishOnScale);
             break;
         case 2:
-            axis2GoToCurrentMemory();
+            axis2GoToCurrentMemory(finishOnScale);
             break;
         default:
             manualAxisGoToCurrentMemory(axisNumber);
@@ -2984,7 +3046,7 @@ void Model::goToCurrentMemory(int axisNumber)
 bool Model::inSlotGoTo(int axisNumber) const
 {
     if (axisNumber == 1 || axisNumber == 2) {
-        return true;
+        return hasAxis(axisNumber);
     }
     return manualAxis(axisNumber)
         && m_config.readBool(fmt::format("Axis{}InSlotGoTo", axisNumber), true);
@@ -3218,7 +3280,8 @@ double Model::backlashCompensationMm(int axisNumber) const
 bool Model::canMeasureAxis1Backlash() const
 {
     return scale(1) && scale(1)->isAligned() && !m_backlashMeasurement && !scaleState(1).finish
-        && m_mode == Mode::None && !isAxisLocked(1) && !isAxisFree(1) && !isAxisFree(2)
+        && m_mode == Mode::None && !isAxisLocked(1) && !isAxisFree(1)
+        && (!isAxisFree(2) || isAxisOff(2))
         && !motor(1)->isRunning()
         && !motor(2)->isRunning() && !isMotionSequenceRunning() && !limitSwitchTripped()
         && !motor(1)->isFaulted();
@@ -4824,6 +4887,12 @@ bool Model::moveRefused(std::initializer_list<int> axisNumbers)
                     "{}'s position is unknown: re-base it from its scale, or zero or set it, "
                     "first",
                     label);
+                if (axisState(n).wasOff) {
+                    m_warning = fmt::format("{}'s position is unknown: zero or set it first", label);
+                }
+                break;
+            case AxisHold::Off:
+                warnIfAxisOff(n);
                 break;
         }
         MGOLOG(fmt::format("Move refused: {} isn't held", label));
@@ -4912,11 +4981,118 @@ void Model::toggleAxisFree(int axisNumber)
         case AxisHold::Reholding:
             // (Keys wait for it anyway, as for any motion sequence)
             break;
+        case AxisHold::Off:
+            warnIfAxisOff(axisNumber);
+            break;
         case AxisHold::Held:
         case AxisHold::PositionUnknown:
             freeAxis(axisNumber);
             break;
     }
+}
+
+bool Model::axisCanTurnOff(const IConfigReader& config, int axisNumber)
+{
+    const std::string prefix = fmt::format("Axis{}", axisNumber);
+    // (0 isn't a pin: see enablePin())
+    const std::string pin = config.read(prefix + "GpioEnablePin", "");
+    return axisNumber == 2 && !pin.empty() && pin != "0"
+        && config.read(prefix + "Scale", "none") == "none"
+        && !config.readBool("Disable" + prefix, false);
+}
+
+bool Model::isAxisOff(int axisNumber) const
+{
+    return (axisNumber == 1 || axisNumber == 2) && axisState(axisNumber).hold == AxisHold::Off;
+}
+
+bool Model::axisInUse(int axisNumber) const
+{
+    return hasAxis(axisNumber)
+        && (axisNumber >= FIRST_MANUAL_AXIS
+            || !m_config.readBool(fmt::format("DisableAxis{}", axisNumber), false));
+}
+
+bool Model::warnIfAxisOff(int axisNumber)
+{
+    if (!isAxisOff(axisNumber)) {
+        return false;
+    }
+    m_warning = fmt::format("{} is off: turn it on first (menu: System)", axisLabel(axisNumber));
+    return true;
+}
+
+void Model::toggleAxisOff(int axisNumber)
+{
+    if (!axisCanTurnOff(m_config, axisNumber)) {
+        return;
+    }
+    MotorAxisState& state = axisState(axisNumber);
+    const std::string label = axisLabel(axisNumber);
+    if (motor(1)->isRunning() || motor(2)->isRunning() || m_motionSequence.isRunning()
+        || anyFinishingOnScale()) {
+        m_warning = fmt::format("Stop the motors before turning {} on or off", label);
+        return;
+    }
+    // (Bolt holes don't use it. Any other mode may)
+    if (m_mode != Mode::None && m_mode != Mode::BoltHoles) {
+        m_warning = fmt::format("{} can't be turned on or off in this mode", label);
+        return;
+    }
+    if (state.hold == AxisHold::Off) {
+        turnAxisOn(axisNumber);
+        return;
+    }
+    if (state.faulted) {
+        m_warning = fmt::format("{} has a motor fault: clear it first", label);
+        return;
+    }
+    // Everything which depends on where it is goes, as that's about to be
+    // lost. (Before it's off, as clearMemory() skips an axis that is)
+    clearMemory(axisNumber);
+    clearBreadcrumbs(axisNumber);
+    clearDiameter();
+    m_axis2Retracted = false;
+    m_gearToothOrigin.reset();
+    motor(axisNumber)->setFree(true);
+    state.hold = AxisHold::Off;
+    // (Any warning may be about it, e.g. that its position is unknown)
+    m_warning = "";
+    MGOLOG(fmt::format("{} turned off", label));
+}
+
+void Model::turnAxisOn(int axisNumber)
+{
+    MotorAxisState& state = axisState(axisNumber);
+    StepperMotor* m = motor(axisNumber);
+    m_warning = "";
+    m->setFree(false);
+    state.wasOff = true;
+    state.hold = AxisHold::Reholding;
+    MGOLOG(fmt::format("{} turned on: taking up its backlash", axisLabel(axisNumber)));
+    // As holdAxis(), but with no scale to find the position from. The slack
+    // could be either way, so it's taken up as at start-up
+    using Clock = std::chrono::steady_clock;
+    static constexpr auto ENABLE_SETTLE = std::chrono::milliseconds(250);
+    const Clock::time_point heldAt = Clock::now();
+    const double oldSpeed = m->getSpeed();
+    std::vector<MotionSequence::Step> steps;
+    steps.push_back({ [] {}, [heldAt] { return Clock::now() - heldAt >= ENABLE_SETTLE; } });
+    steps.push_back(
+        { [this, axisNumber, m] {
+             m->setBacklashCompensation(m->getBacklashCompensation(), 0);
+             m->setSpeed(
+                 m_config.readDouble(fmt::format("Axis{}SpeedPreset2", axisNumber), 20.0));
+             m->goToStep(m->getCurrentStep() + 1);
+         },
+          [m] { return !m->isRunning(); } });
+    m_motionSequence.start(std::move(steps), [this, axisNumber, m, oldSpeed] {
+        m->setSpeed(oldSpeed);
+        axisState(axisNumber).hold = AxisHold::PositionUnknown;
+        MGOLOG(
+            fmt::format(
+                "{} is on: its position is unknown until zeroed or set", axisLabel(axisNumber)));
+    });
 }
 
 void Model::freeAxis(int axisNumber)
@@ -5108,6 +5284,7 @@ void Model::axisPositionFound(int axisNumber)
     }
     state.hold = AxisHold::Held;
     state.handPositionLost = false;
+    state.wasOff = false;
     if (AxisScale* sc = scale(axisNumber)) {
         sc->setFree(false);
     }
@@ -5143,7 +5320,18 @@ std::string Model::setMultiPassSetup(const MultiPassSetup& setup)
     if (!resolved.error.empty()) {
         return resolved.error;
     }
+    // While axis 2 is off, only passes which don't move it can be cut
+    if (isAxisOff(2)
+        && (setup.retract
+            || !atMultiPassPosition(resolved.range.feedStart, motor(2)->getPosition())
+            || !atMultiPassPosition(resolved.range.feedEnd, motor(2)->getPosition()))) {
+        return axisLabel(2)
+            + " is off: set no infeed or retract for it, or turn it on (menu: System)";
+    }
     m_multiPassSetup = setup;
+    if (isAxisOff(2)) {
+        m_multiPassSetup.retractBeforeMoveToStart = false;
+    }
     m_multiPassRange = resolved.range;
     MGOLOG(
         fmt::format(
@@ -5330,6 +5518,9 @@ std::string Model::gearCuttingUnavailable() const
     }
     if (m_config.readBool("DisableAxis1", false) || m_config.readBool("DisableAxis2", false)) {
         return "Gear cutting needs both axes";
+    }
+    if (isAxisOff(2)) {
+        return axisLabel(2) + " is off: turn it on first (menu: System)";
     }
     // (Its indexes are fractions of 360)
     if (m_config.read("Axis2DisplayUnits", "mm") != "deg") {
@@ -5759,7 +5950,8 @@ MultiPassPositions Model::multiPassPositions() const
     p.feedHere = motor(2)->getPosition();
     for (std::size_t slot = 0; slot < MEMORY_SLOTS; ++slot) {
         p.cutMemory.push_back(getMemory(1, slot));
-        p.feedMemory.push_back(getMemory(2, slot));
+        // (While axis 2 is off, it stays where it is, whichever slot is used)
+        p.feedMemory.push_back(isAxisOff(2) ? std::optional(p.feedHere) : getMemory(2, slot));
     }
     p.feedIntoWork = axis2IntoWorkSign();
     if (m_featureX) {
@@ -5952,7 +6144,8 @@ void Model::multiPassGo()
     }
     // (Every branch below may move both axes, except asking for a pause
     // during a pass, but an axis can't be locked while a pass is under way)
-    if (moveRefused({ 1, 2 })) {
+    // (While axis 2 is off, nothing moves it: see setMultiPassSetup())
+    if (m_mode == Mode::MultiPass && isAxisOff(2) ? moveRefused({ 1 }) : moveRefused({ 1, 2 })) {
         return;
     }
     if (m_multiPass.state() == MultiPass::State::Paused && m_springPasses
@@ -6029,7 +6222,7 @@ void Model::multiPassGo()
     plan.retractTo = multiPassRetractTarget();
     plan.pause = setup.pause;
     // (A thread's cut is locked to the spindle, so X can't follow Z)
-    plan.feedCorrection = threading || knurling ? 0.0 : std::tan(taperCorrection() * DEG_TO_RAD);
+    plan.feedCorrection = threading || knurling || isAxisOff(2) ? 0.0 : std::tan(taperCorrection() * DEG_TO_RAD);
     if (knurling) {
         // Each start there (one hand) and back (the other)
         plan.starts = setup.knurlStarts;
