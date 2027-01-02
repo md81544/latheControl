@@ -184,6 +184,10 @@ notes.
   → [The lathe Z scale](#the-lathe-z-scale)
 - The backlash measurement logs the scale's raw count (it now says where
   it measured). → [Using the mill scales](#using-the-mill-scales)
+- **Stop the mill's motors when its spindle stops**, as on the lathe: four
+  magnets in an aluminium ring on the spindle, and a Hall sensor on one
+  GPIO pin. It gives the mill an rpm reading too.
+  → [A spindle sensor for the mill](#a-spindle-sensor-for-the-mill)
 - Full quadrature decoding for the spindle encoder (only A's rising edges
   are counted now; four times the pulses affects the rpm and angle sums).
 - Zeroing the chuck's angle (an offset in what's shown).
@@ -3193,6 +3197,72 @@ notes.
       [Interfacing with the mill scales](#interfacing-with-the-mill-scales))
     - Before any quadrature scale on X, `Gpio` needs a second set of scale
       callbacks (see Sensors and scales in Outstanding)
+
+#### A spindle sensor for the mill
+
+- **The idea (2 Jan 2027, not started):** the mill's steppers should all
+      stop when its spindle goes from turning to stopped, as the lathe's do
+      (`Model::checkSpindleStopped()`). That covers it being switched off,
+      but also a stall, the controller tripping or the belt slipping. An rpm
+      reading would be nice as well, but isn't the main reason.
+- **The choice:** magnets on the spindle and a Hall sensor. It sees the
+      spindle itself turning, and has no connection to the mill's
+      electronics. Considered instead:
+    - The DIN socket on the back of the SX2P's control box, which drives
+      Sieg's tachometer display
+      ([the protocol](https://macpod.net/misc/sx2_tachometer/sx2_tachometer_pinout_and_protocol.php),
+      [a display made from it](https://hacks.esar.org.uk/sieg-sx2p-control-panel/)).
+      It sends the display's digits, so only to 10 rpm, and only every
+      0.75 s. The bits are about 4 µs apart, too fast for pigpio's default
+      5 µs sampling, so it would need an Arduino to decode it. Its ground
+      may not be isolated from the mains (not checked): **never wire it
+      straight to the Pi or a PC**
+    - An optocoupler on that socket's 5 V: simple, but only sees the power
+      going off, not a stall or the speed knob turned to zero
+    - A current sensor round the mains live: idling and a light load may be
+      hard to tell apart
+- **The ring:** aluminium (non-magnetic), just below the spindle's lower
+      bearing
+    - Four neodymium button magnets, about 6 × 3 mm, 90° apart (drilled on
+      the rotary table), all the same way up
+    - In blind pockets in its top face, with the sensor fixed under the head
+      looking down: the metal outside each pocket then holds the magnet in
+      against centrifugal force. Epoxied flush or slightly below
+    - A split clamp ring, balanced opposite its screw, rather than grub
+      screws
+    - Check that it clears the bearing's cover or seal, any spindle lock or
+      tommy bar holes, and the work and clamps with the head right down
+    - Steel swarf will stick to the magnets, so close to the cutter: a guard
+      or skirt, and a gap of 2-3 mm if the sensor works at that. If it's a
+      nuisance, an inductive sensor on a notched steel ring has no magnets
+      (but its output has to be made safe for the Pi's 3.3 V)
+- **The sensor:** a unipolar switch, not a latch (which needs alternating
+      poles), that runs at 3.3 V with an open-drain or open-collector
+      output: e.g. a DRV5023, not an A3144 (4.5 V or more). Screened cable,
+      and a pull-up of a few kΩ to 3.3 V at the Pi. Interference matters, as
+      false pulses would make a stopped spindle look as if it's turning
+- **Try first:** with the mill unplugged, tape a magnet to the spindle and
+      turn it by hand, to find which pole the sensor needs and the gap, and
+      to see clean pulses on the Pi. Never under power with a taped magnet
+- **In the code:**
+    - A reader for one pin's pulses, with the pin and the pulses per rev in
+      the config. `RotaryEncoder` won't do, as it needs two channels (it
+      ignores repeated edges on one pin). The mill still creates one, on its
+      default pins, GPIO 23 and 24, so use another pin or change that
+    - `checkSpindleStopped()` takes its rpm from that reader when there is
+      one. Its threshold and its 300 ms confirmation suit the lathe's
+      encoder, so they need to suit far fewer pulses: allowing three missed
+      pulses, four magnets take about 0.45 s at 100 rpm (one magnet 1.8 s),
+      plus the time the spindle takes to run down
+    - It only acts on turning to stopped, so the table can still be moved
+      with the spindle off
+    - The rpm: `DisableRpm` is true on the mill, and Y's and Z's lines are
+      where it would go, so it needs somewhere else
+    - A mock of the sensor for FAKE builds and the tests
+- **To find out:** the slowest spindle speed used, which sets how long it
+      must wait before deciding the spindle has stopped
+- As on the lathe, it limits the damage but isn't an emergency stop: if the
+      sensor fails with the spindle off, nothing would notice
 
 ### Work geometry and tools (lathe)
 
